@@ -1,0 +1,16 @@
+# Python bytecode & virtual environments
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# PyInstaller build artifacts (keep dist/ if you don't attach binaries to GitHub Releases)
+build/
+*.spec
+dist/
+
+# Local test presets, fetched shaders & logs
+reshade-shaders/
+*_migrated.ini
+*_fetcher.log

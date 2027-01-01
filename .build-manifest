@@ -1,0 +1,12 @@
+# Essential repository files & directories (protected during --clean-hard)
+.git
+.gitignore
+.build-manifest
+build.sh
+LICENSE
+README.md
+main.py
+reshade_fetcher
+screenshots/reShade-Fetcher_00.png
+screenshots/reShade-Fetcher_01.png
+screenshots/reShade-Fetcher_02.png
