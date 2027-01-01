@@ -1,3 +1,5 @@
+> **Note:** This Python prototype has been superseded by the pure-Rust rewrite: **[pragatheeswaran-p/ShadeSync](https://github.com/pragatheeswaran-p/ShadeSync)**.
+
 # Reshade Fetcher
 
 **Reshade Fetcher** is a lightweight Linux desktop and CLI utility that parses a ReShade preset (`.ini`) file and automatically resolves, verifies, and downloads **only** the exact shaders (`.fx`), headers (`.fxh`), and textures (`.png`, `.dds`, `.jpg`, `.bmp`, `.tga`) required by that preset.
