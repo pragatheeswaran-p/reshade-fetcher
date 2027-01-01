@@ -2,183 +2,147 @@ import io
 import os
 import subprocess
 import sys
+import threading
 import time
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtWidgets import (
-    QCheckBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-    QLineEdit, QMessageBox, QProgressBar, QPushButton, QTextEdit, QVBoxLayout, QWidget
-)
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gio, GLib, Gtk
 from .config import CACHE_FILE, CACHE_TTL_SECONDS, load_settings
 from .downloader import download_preset_assets
 from .installer import get_clean_env
 from .parser import parse_preset_ini
 from .theme import append_colored_log
 
-class SignalStream(io.TextIOBase):
-    def __init__(self, signal):
+class UIStream(io.TextIOBase):
+    def __init__(self, callback):
         super().__init__()
-        self.signal = signal
+        self.callback = callback
 
     def write(self, text):
         if text:
-            self.signal.emit(text)
+            GLib.idle_add(self.callback, text)
         return len(text)
 
-class DownloadWorker(QThread):
-    log_signal = Signal(str)
-    finished_signal = Signal(str)
+class FetcherTab(Gtk.Box):
+    def __init__(self, on_status):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.on_status = on_status
+        self.is_running = False
+        self._pulse_id = None
 
-    def __init__(self, preset_path, output_dir, force_refresh, update_shaders):
-        super().__init__()
-        self.preset_path = preset_path
-        self.output_dir = output_dir
-        self.force_refresh = force_refresh
-        self.update_shaders = update_shaders
-
-    def run(self):
-        old_out, old_err = sys.stdout, sys.stderr
-        stream = SignalStream(self.log_signal)
-        sys.stdout = stream
-        sys.stderr = stream
-        try:
-            download_preset_assets(self.preset_path, self.output_dir, self.force_refresh, "", self.update_shaders)
-            self.finished_signal.emit("Completed — shaders, textures & report log are ready.")
-        except SystemExit as e:
-            self.finished_signal.emit(f"Stopped (exit code {e.code}).")
-        except Exception as e:
-            self.log_signal.emit(f"\n[ERROR] {e}\n")
-            self.finished_signal.emit("Failed with errors.")
-        finally:
-            sys.stdout = old_out
-            sys.stderr = old_err
-
-class FetcherTab(QWidget):
-    status_changed = Signal(str)
-
-    def __init__(self):
-        super().__init__()
-        self.worker = None
-        self.setAcceptDrops(True)
-
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(12)
+        # Native GTK4 File DropTarget (Wayland + X11)
+        drop_ctrl = Gtk.DropTarget.new(Gio.File, Gdk.DragAction.COPY)
+        drop_ctrl.connect("drop", self._on_drop)
+        self.add_controller(drop_ctrl)
 
         # Card 1: Preset & Destination
-        card1 = QFrame(objectName="Card")
-        c1 = QVBoxLayout(card1)
-        c1.setContentsMargins(16, 14, 16, 14)
-        c1.setSpacing(10)
+        card1 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card1.add_css_class("card")
 
-        drop_banner = QFrame(objectName="DropZone")
-        db_lay = QHBoxLayout(drop_banner)
-        db_lay.setContentsMargins(12, 8, 12, 8)
-        db_lbl = QLabel("Drag & drop a ReShade .ini file anywhere here, or browse below", objectName="Muted")
-        db_lbl.setAlignment(Qt.AlignCenter)
-        db_lay.addWidget(db_lbl)
-        c1.addWidget(drop_banner)
+        drop_box = Gtk.Box()
+        drop_box.add_css_class("dropzone")
+        drop_lbl = Gtk.Label(label="Drag & drop a ReShade .ini file anywhere here, or browse below", hexpand=True)
+        drop_lbl.add_css_class("muted")
+        drop_box.append(drop_lbl)
+        card1.append(drop_box)
 
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(8)
-        grid.setColumnStretch(1, 1)
+        grid = Gtk.Grid(column_spacing=10, row_spacing=8)
+        lbl_ini = Gtk.Label(label="PRESET INI", xalign=0)
+        lbl_ini.add_css_class("field-label")
+        self.preset_entry = Gtk.Entry(placeholder_text="/path/to/ReShadePreset.ini", hexpand=True)
+        btn_ini = Gtk.Button(label="Select INI...")
+        btn_ini.connect("clicked", self._browse_preset)
+        grid.attach(lbl_ini, 0, 0, 1, 1)
+        grid.attach(self.preset_entry, 1, 0, 1, 1)
+        grid.attach(btn_ini, 2, 0, 1, 1)
 
-        grid.addWidget(QLabel("PRESET INI", objectName="FieldLabel"), 0, 0)
-        self.preset_edit = QLineEdit()
-        self.preset_edit.setPlaceholderText("/path/to/ReShadePreset.ini")
-        btn_ini = QPushButton("Select INI...")
-        btn_ini.clicked.connect(self._browse_preset)
-        grid.addWidget(self.preset_edit, 0, 1)
-        grid.addWidget(btn_ini, 0, 2)
+        lbl_out = Gtk.Label(label="OUTPUT DIR", xalign=0)
+        lbl_out.add_css_class("field-label")
+        self.output_entry = Gtk.Entry(text=os.path.join(os.getcwd(), "reshade-shaders"), hexpand=True)
+        btn_out = Gtk.Button(label="Browse...")
+        btn_out.connect("clicked", self._browse_output)
+        grid.attach(lbl_out, 0, 1, 1, 1)
+        grid.attach(self.output_entry, 1, 1, 1, 1)
+        grid.attach(btn_out, 2, 1, 1, 1)
+        card1.append(grid)
 
-        grid.addWidget(QLabel("OUTPUT DIR", objectName="FieldLabel"), 1, 0)
-        self.output_edit = QLineEdit(os.path.join(os.getcwd(), "reshade-shaders"))
-        btn_out = QPushButton("Browse...")
-        btn_out.clicked.connect(self._browse_output)
-        grid.addWidget(self.output_edit, 1, 1)
-        grid.addWidget(btn_out, 1, 2)
-        c1.addLayout(grid)
+        self.summary_lbl = Gtk.Label(label="No preset loaded yet.", xalign=0)
+        self.summary_lbl.add_css_class("muted")
+        card1.append(self.summary_lbl)
 
-        self.summary_lbl = QLabel("No preset loaded yet.", objectName="Muted")
-        c1.addWidget(self.summary_lbl)
+        opts = Gtk.Box(spacing=12)
+        self.cache_lbl = Gtk.Label(label=self._cache_status(), xalign=0, hexpand=True)
+        self.cache_lbl.add_css_class("muted")
+        self.chk_update = Gtk.CheckButton(label="Update Existing Shaders")
+        self.chk_refresh = Gtk.CheckButton(label="Force Refresh Index")
+        opts.append(self.cache_lbl)
+        opts.append(self.chk_update)
+        opts.append(self.chk_refresh)
+        card1.append(opts)
+        self.append(card1)
 
-        opts_row = QHBoxLayout()
-        self.cache_lbl = QLabel(self._cache_status(), objectName="Muted")
-        self.chk_update = QCheckBox("Update Existing Shaders")
-        self.chk_refresh = QCheckBox("Force Refresh Index")
-        opts_row.addWidget(self.cache_lbl)
-        opts_row.addStretch()
-        opts_row.addWidget(self.chk_update)
-        opts_row.addWidget(self.chk_refresh)
-        c1.addLayout(opts_row)
-        layout.addWidget(card1)
+        # Card 2: Resolution Log
+        card2 = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, vexpand=True)
+        card2.add_css_class("card")
 
-        # Card 2: Activity Log
-        card2 = QFrame(objectName="Card")
-        c2 = QVBoxLayout(card2)
-        c2.setContentsMargins(16, 14, 16, 14)
-        c2.setSpacing(8)
-        hdr = QHBoxLayout()
-        hdr.addWidget(QLabel("Resolution & Download Log", objectName="SectionTitle"))
-        hdr.addStretch()
-        btn_clear = QPushButton("Clear")
-        btn_clear.clicked.connect(lambda: self.log_box.clear())
-        hdr.addWidget(btn_clear)
-        c2.addLayout(hdr)
+        hdr = Gtk.Box()
+        hdr_lbl = Gtk.Label(label="Resolution & Download Log", xalign=0, hexpand=True)
+        hdr_lbl.add_css_class("section-title")
+        btn_clear = Gtk.Button(label="Clear")
+        btn_clear.connect("clicked", lambda *_: self.log_view.get_buffer().set_text(""))
+        hdr.append(hdr_lbl)
+        hdr.append(btn_clear)
+        card2.append(hdr)
 
-        self.log_box = QTextEdit(readOnly=True)
-        self.log_box.setAcceptDrops(False)
-        c2.addWidget(self.log_box)
-        layout.addWidget(card2, stretch=1)
+        scroll = Gtk.ScrolledWindow(vexpand=True)
+        self.log_view = Gtk.TextView(editable=False, cursor_visible=False, wrap_mode=Gtk.WrapMode.WORD_CHAR)
+        self.log_view.set_left_margin(8)
+        self.log_view.set_right_margin(8)
+        self.log_view.set_top_margin(6)
+        self.log_view.set_bottom_margin(6)
+        scroll.set_child(self.log_view)
+        card2.append(scroll)
+        self.append(card2)
 
         # Bottom Action Row
-        act = QHBoxLayout()
-        act.setSpacing(8)
-        self.progress = QProgressBar(textVisible=False)
-        self.progress.setRange(0, 1)
-        btn_log = QPushButton("Open Report Log")
-        btn_log.clicked.connect(self._open_log)
-        btn_open = QPushButton("Open Output Folder")
-        btn_open.clicked.connect(self._open_folder)
-        self.btn_start = QPushButton("Download Shaders", objectName="Primary")
-        self.btn_start.clicked.connect(self._start)
-        act.addWidget(self.progress, stretch=1)
-        act.addWidget(btn_log)
-        act.addWidget(btn_open)
-        act.addWidget(self.btn_start)
-        layout.addLayout(act)
+        act = Gtk.Box(spacing=8)
+        self.progress = Gtk.ProgressBar(hexpand=True, valign=Gtk.Align.CENTER)
+        btn_log = Gtk.Button(label="Open Report Log")
+        btn_log.connect("clicked", self._open_log)
+        btn_open = Gtk.Button(label="Open Output Folder")
+        btn_open.connect("clicked", self._open_folder)
+        self.btn_start = Gtk.Button(label="Download Shaders")
+        self.btn_start.add_css_class("primary")
+        self.btn_start.connect("clicked", self._start)
 
-    def dragEnterEvent(self, event):
-        if event.mimeData().hasUrls():
-            for url in event.mimeData().urls():
-                if url.isLocalFile() and url.toLocalFile().lower().endswith(".ini"):
-                    event.acceptProposedAction()
-                    return
-        event.ignore()
+        act.append(self.progress)
+        act.append(btn_log)
+        act.append(btn_open)
+        act.append(self.btn_start)
+        self.append(act)
 
-    def dropEvent(self, event):
-        for url in event.mimeData().urls():
-            if url.isLocalFile():
-                path = url.toLocalFile()
-                if path.lower().endswith(".ini") and os.path.isfile(path):
-                    self._load_preset_path(path)
-                    event.acceptProposedAction()
-                    return
+    def _on_drop(self, _ctrl, value, _x, _y):
+        if isinstance(value, Gio.File):
+            path = value.get_path()
+            if path and path.lower().endswith(".ini") and os.path.isfile(path):
+                self._load_preset_path(path)
+                return True
+        return False
 
     def _load_preset_path(self, path):
-        self.preset_edit.setText(path)
-        out_dir = os.path.join(os.path.dirname(os.path.abspath(path)), "reshade-shaders")
-        self.output_edit.setText(out_dir)
-        self.status_changed.emit(f"Loaded preset: {os.path.basename(path)}")
+        self.preset_entry.set_text(path)
+        self.output_entry.set_text(os.path.join(os.path.dirname(os.path.abspath(path)), "reshade-shaders"))
+        self.on_status(f"Loaded preset: {os.path.basename(path)}")
         try:
             needed, _ = parse_preset_ini(path)
             if needed:
                 preview = ", ".join(needed[:6]) + (f" (+{len(needed) - 6} more)" if len(needed) > 6 else "")
-                self.summary_lbl.setText(f"Detected {len(needed)} required asset(s): {preview}")
+                self.summary_lbl.set_text(f"Detected {len(needed)} required asset(s): {preview}")
             else:
-                self.summary_lbl.setText("Warning: No active shaders found in the 'Techniques' line of this INI.")
+                self.summary_lbl.set_text("Warning: No active shaders found in the 'Techniques' line of this INI.")
         except Exception:
-            self.summary_lbl.setText("Preset selected.")
+            self.summary_lbl.set_text("Preset selected.")
 
     def _cache_status(self):
         count = len(load_settings().get("repos", []))
@@ -189,68 +153,111 @@ class FetcherTab(QWidget):
         return f"Index: Ready to build ({count} repos configured)"
 
     def refresh_cache_label(self):
-        self.cache_lbl.setText(self._cache_status())
+        self.cache_lbl.set_text(self._cache_status())
 
-    def _browse_preset(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Select ReShade Preset INI", "", "ReShade Preset (*.ini);;All Files (*)")
-        if path:
-            self._load_preset_path(path)
+    def _browse_preset(self, *_):
+        dlg = Gtk.FileDialog(title="Select ReShade Preset INI")
+        flt = Gtk.FileFilter()
+        flt.set_name("ReShade Preset (*.ini)")
+        flt.add_pattern("*.ini")
+        flt.add_pattern("*.INI")
+        filters = Gio.ListStore.new(Gtk.FileFilter)
+        filters.append(flt)
+        dlg.set_filters(filters)
 
-    def _browse_output(self):
-        path = QFileDialog.getExistingDirectory(self, "Select Output Folder")
-        if path:
-            self.output_edit.setText(path)
+        def on_done(source, res):
+            try:
+                f = source.open_finish(res)
+                if f and f.get_path():
+                    self._load_preset_path(f.get_path())
+            except Exception:
+                pass
 
-    def _open_log(self):
-        preset = self.preset_edit.text().strip()
+        dlg.open(self.get_root(), None, on_done)
+
+    def _browse_output(self, *_):
+        dlg = Gtk.FileDialog(title="Select Output Folder")
+
+        def on_done(source, res):
+            try:
+                folder = source.select_folder_finish(res)
+                if folder and folder.get_path():
+                    self.output_entry.set_text(folder.get_path())
+            except Exception:
+                pass
+
+        dlg.select_folder(self.get_root(), None, on_done)
+
+    def _alert(self, title, body):
+        dlg = Gtk.AlertDialog(message=title, detail=body)
+        dlg.show(self.get_root())
+
+    def _open_log(self, *_):
+        preset = self.preset_entry.get_text().strip()
         if not preset:
-            QMessageBox.information(self, "No Preset", "Select a preset .ini file first.")
+            self._alert("No Preset", "Select a preset .ini file first.")
             return
         stem = os.path.splitext(os.path.basename(preset))[0]
         log_path = os.path.join(os.path.dirname(os.path.abspath(preset)), f"{stem}_fetcher.log")
         if not os.path.isfile(log_path):
-            QMessageBox.information(self, "Log Not Found", f"Click 'Download Shaders' first to generate:\n{log_path}")
+            self._alert("Log Not Found", f"Click 'Download Shaders' first to generate:\n{log_path}")
             return
-        try:
-            subprocess.Popen(["xdg-open", log_path], env=get_clean_env())
-        except Exception:
-            with open(log_path, "r", encoding="utf-8", errors="ignore") as f:
-                QMessageBox.information(self, f"{stem}_fetcher.log", f.read())
+        subprocess.Popen(["xdg-open", log_path], env=get_clean_env())
 
-    def _open_folder(self):
-        out_dir = self.output_edit.text().strip()
+    def _open_folder(self, *_):
+        out_dir = self.output_entry.get_text().strip()
         if not os.path.isdir(out_dir):
-            QMessageBox.information(self, "Folder Not Found", f"Output folder does not exist yet:\n{out_dir}")
+            self._alert("Folder Not Found", f"Output folder does not exist yet:\n{out_dir}")
             return
         subprocess.Popen(["xdg-open", out_dir], env=get_clean_env())
 
-    def _start(self):
-        if self.worker and self.worker.isRunning():
+    def _start(self, *_):
+        if self.is_running:
             return
-        preset = self.preset_edit.text().strip()
-        out_dir = self.output_edit.text().strip()
+        preset = self.preset_entry.get_text().strip()
+        out_dir = self.output_entry.get_text().strip()
         if not preset or not os.path.isfile(preset):
-            QMessageBox.critical(self, "Missing Preset", "Please select a valid ReShade .ini preset file.")
+            self._alert("Missing Preset", "Please select a valid ReShade .ini preset file.")
             return
         if not out_dir:
-            QMessageBox.critical(self, "Missing Output Folder", "Please choose an output destination folder.")
+            self._alert("Missing Output Folder", "Please choose an output destination folder.")
             return
 
-        self.btn_start.setEnabled(False)
-        self.progress.setRange(0, 0)
-        self.status_changed.emit("Resolving dependencies and checking local shaders...")
-        mode = load_settings().get("theme", "auto")
-        append_colored_log(self.log_box, f"=== Processing: {os.path.basename(preset)} ===\n", mode)
+        self.is_running = True
+        self.btn_start.set_sensitive(False)
+        self._pulse_id = GLib.timeout_add(80, lambda: (self.progress.pulse(), True)[1])
+        self.on_status("Resolving dependencies and checking local shaders...")
+        append_colored_log(self.log_view, f"=== Processing: {os.path.basename(preset)} ===\n", load_settings().get("theme", "auto"))
 
-        self.worker = DownloadWorker(preset, out_dir, self.chk_refresh.isChecked(), self.chk_update.isChecked())
-        self.worker.log_signal.connect(lambda t: append_colored_log(self.log_box, t, load_settings().get("theme", "auto")))
-        self.worker.finished_signal.connect(self._done)
-        self.worker.start()
+        refresh = self.chk_refresh.get_active()
+        update = self.chk_update.get_active()
+
+        def worker():
+            old_out, old_err = sys.stdout, sys.stderr
+            stream = UIStream(lambda t: append_colored_log(self.log_view, t, load_settings().get("theme", "auto")))
+            sys.stdout = stream
+            sys.stderr = stream
+            msg = "Completed — shaders, textures & report log are ready."
+            try:
+                download_preset_assets(preset, out_dir, refresh, "", update)
+            except SystemExit as e:
+                msg = f"Stopped (exit code {e.code})."
+            except Exception as e:
+                stream.write(f"\n[ERROR] {e}\n")
+                msg = "Failed with errors."
+            finally:
+                sys.stdout, sys.stderr = old_out, old_err
+                GLib.idle_add(self._done, msg)
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def _done(self, msg):
-        self.progress.setRange(0, 1)
-        self.progress.setValue(1)
-        self.btn_start.setEnabled(True)
-        self.chk_refresh.setChecked(False)
+        if self._pulse_id:
+            GLib.source_remove(self._pulse_id)
+            self._pulse_id = None
+        self.progress.set_fraction(1.0)
+        self.btn_start.set_sensitive(True)
+        self.chk_refresh.set_active(False)
+        self.is_running = False
         self.refresh_cache_label()
-        self.status_changed.emit(msg)
+        self.on_status(msg)

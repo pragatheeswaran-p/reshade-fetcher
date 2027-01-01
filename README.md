@@ -1,6 +1,6 @@
 # Reshade Fetcher
 
-**Reshade Fetcher** is a standalone Linux desktop and CLI utility that parses a ReShade preset (`.ini`) file and automatically resolves, verifies, and downloads **only** the exact shaders (`.fx`), headers (`.fxh`), and textures (`.png`, `.dds`, `.jpg`, `.bmp`, `.tga`) required by that preset.
+**Reshade Fetcher** is a lightweight Linux desktop and CLI utility that parses a ReShade preset (`.ini`) file and automatically resolves, verifies, and downloads **only** the exact shaders (`.fx`), headers (`.fxh`), and textures (`.png`, `.dds`, `.jpg`, `.bmp`, `.tga`) required by that preset.
 
 Instead of downloading gigabytes of full shader packs or hunting down broken preset dependencies manually, it indexes 33 mainstream ReShade repositories via the GitHub Trees API and populates a clean `reshade-shaders/` directory right next to your preset.
 
@@ -19,19 +19,18 @@ Instead of downloading gigabytes of full shader packs or hunting down broken pre
   </tr>
 </table>
 
-
 ---
 
 ## Features
 
-* **Standalone Linux Binary:** Bundles Python and Qt6 (`PySide6`) into a single portable ELF executable (`dist/reshade-fetcher`) via PyInstaller—no system dependencies required for end users.
+* **Ultra-Compact Linux Builds:** Builds either a **~5 MB** self-contained XZ-compressed executable (with cached runtime extraction for instant startup) or a **~35 KB** native Python zipapp (`--zipapp`) powered by GTK4.
 * **Recursive HLSL Dependency Resolution:** Strips HLSL comments (`//` and `/* */`) and analyzes `#include` directives, `#define` macros, and `source = "..."` texture/LUT references across `.fx` and `.fxh` files.
 * **Legacy Alias Migration:** Automatically maps renamed legacy shaders (such as `qUINT_mxao.fx` → `iMMERSE_MXAO.fx`) and writes an updated `<Preset>_migrated.ini` alongside the original preset.
 * **Git Commit Time-Machine:** Compares `.ini` slider keys against shader `uniform` variables. If a shader underwent a breaking rewrite, it walks recent Git commits to restore an older, compatible version.
 * **Local Shader Verification:** Checks if required files already exist in the target folder and pass compatibility checks, skipping redundant downloads unless **Update Existing Shaders** (`--update`) is checked.
 * **Audit Log Reports:** Saves a timestamped `<Preset>_fetcher.log` in the `.ini` directory detailing downloaded, skipped, migrated, and missing/private files (such as paid Patreon shaders or custom LUTs).
 * **Linux Desktop Integration:**
-  * Drag-and-drop `.ini` file loading.
+  * Native Wayland & X11 drag-and-drop `.ini` file loading.
   * Live **Auto (System) / Light / Dark** theme switching.
   * Customizable repository manager (`owner/repo@branch`) and local GitHub token storage (`~/.config/reshade-fetcher/config.json` with `0600` permissions).
   * One-click install and uninstall for `~/.local/bin`, `~/.local/share/icons`, and `~/.local/share/applications`.
@@ -39,6 +38,11 @@ Instead of downloading gigabytes of full shader packs or hunting down broken pre
 ---
 
 ## Installation & Quick Start
+
+### System Requirements
+* Linux (`x86_64`)
+* **GTK4** (`gtk4` on Arch/Fedora, `libgtk-4-1` on Debian/Ubuntu—pre-installed on most modern desktops)
+* Standard `tar` and `xz` utilities (if using the ~5 MB standalone binary), or Python 3.10+ with `python-gobject` (if using the ~35 KB zipapp)
 
 ### 1. Run or Install the Binary
 ```bash
@@ -85,21 +89,29 @@ reshade-fetcher /path/to/ReShadePreset.ini -t YOUR_TOKEN --save-token
 reshade-fetcher --install
 reshade-fetcher --uninstall
 ```
+
 ## Building from Source
 
 ### Prerequisites
 * Linux (`x86_64` or `aarch64`)
-* Python 3.10+ with `venv` support (`python3-venv` on Debian/Ubuntu)
+* Python 3.10+ with `venv` support
+* System **GTK4** and **PyGObject (`gi`)** packages:
+  * **Arch / Manjaro / EndeavourOS:** `sudo pacman -S gtk4 python-gobject`
+  * **Ubuntu / Debian / Mint:** `sudo apt install -y python3-venv gir1.2-gtk-4.0 python3-gi`
+  * **Fedora:** `sudo dnf install -y gtk4 python3-gobject`
 
 ### Build Commands
 ```bash
 chmod +x build.sh
 
-# Clean previous artifacts and build dist/reshade-fetcher
+# Build ~5 MB standalone executable (dist/reshade-fetcher) + .sha256
 ./build.sh
 
-# Build and install directly to ~/.local/bin and your Application Menu
+# Build standalone executable and install to ~/.local/bin & Application Menu
 ./build.sh --install
+
+# Build ~35 KB Python zipapp instead (uses system python3 + python-gobject)
+./build.sh --zipapp --install
 
 # Clean build artifacts (dist/, build/, .venv/, *.spec, __pycache__/)
 ./build.sh --clean
@@ -116,7 +128,7 @@ chmod +x build.sh
 reshade-fetcher/
 ├── .build-manifest               # Allowlist of essential repo files for --clean-hard
 ├── .gitignore                    # Git ignore rules for build outputs and local logs
-├── build.sh                      # Automated isolated PyInstaller build & cleanup script
+├── build.sh                      # Automated PyInstaller + XZ & zipapp build script
 ├── LICENSE                       # MIT License
 ├── main.py                       # Unified CLI & GUI entrypoint
 ├── README.md                     # Project documentation
@@ -129,15 +141,15 @@ reshade-fetcher/
     ├── __init__.py               # Package marker
     ├── config.py                 # Default repos, legacy aliases, cache paths & settings persistence
     ├── downloader.py             # Local file verification, downloads, INI migration & report writer
-    ├── fetcher_tab.py            # Main Fetcher UI tab with drag-and-drop .ini support
+    ├── fetcher_tab.py            # Main GTK4 Fetcher view with native Gio.File drag-and-drop
     ├── github_api.py             # Stdlib urllib client, GitHub Trees API indexer & commit history lookup
-    ├── gui.py                    # Main Qt6 window with pill navigation & live OS theme listener
+    ├── gui.py                    # Main Gtk.ApplicationWindow with pill navigation & stack transitions
     ├── icon.svg                  # Custom vector SVG application icon
     ├── installer.py              # ~/.local/bin, SVG icon & .desktop entry installer/uninstaller
     ├── parser.py                 # Preset .ini parser, HLSL comment stripper & dependency analyzer
-    ├── settings_tab.py           # Settings UI tab (theme toggle, token, custom repos, install/uninstall)
-    ├── splash.py                 # Frameless theme-aware startup splash screen
-    └── theme.py                  # Fusion QPalette & QSS styling (Auto / Light / Dark)
+    ├── settings_tab.py           # Settings GTK4 view (theme dropdown, token, custom repos, install/uninstall)
+    ├── splash.py                 # Borderless theme-aware startup splash window
+    └── theme.py                  # GTK4 CssProvider styling (Auto / Light / Dark)
 ```
 
 ---
@@ -186,4 +198,4 @@ This project is licensed under the **MIT License** — see the [LICENSE](LICENSE
 
 ## Disclaimer
 
-> **AI-Generated Code Notice:** This project—including its Python backend, PySide6 user interface, build script, vector SVG icon, and documentation—was created with the assistance of Artificial Intelligence. While tested for functionality and safety, users should review the source code before running it in critical environments. This is an independent community tool and is not affiliated with, endorsed by, or maintained by **crosire** or the official ReShade project.
+> **AI-Generated Code Notice:** This project—including its Python backend, GTK4 (`PyGObject`) user interface, build script, vector SVG icon, and documentation—was created with the assistance of Artificial Intelligence. While tested for functionality and safety, users should review the source code before running it in critical environments. This is an independent community tool and is not affiliated with, endorsed by, or maintained by **crosire** or the official ReShade project.

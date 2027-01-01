@@ -1,6 +1,8 @@
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QPalette, QTextCharFormat, QTextCursor
-from PySide6.QtWidgets import QApplication
+import subprocess
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gtk
 
 PALETTES = {
     "dark": {
@@ -21,86 +23,100 @@ PALETTES = {
     },
 }
 
+_css_provider = None
+
 def resolve_theme_mode(mode="auto"):
     if mode in ("light", "dark"):
         return mode
-    app = QApplication.instance()
-    if app and hasattr(app.styleHints(), "colorScheme"):
-        if app.styleHints().colorScheme() == Qt.ColorScheme.Light:
+    try:
+        out = subprocess.check_output(
+            ["gsettings", "get", "org.gnome.desktop.interface", "color-scheme"],
+            stderr=subprocess.DEVNULL, text=True
+        ).strip().lower()
+        if "prefer-light" in out:
             return "light"
+        if "prefer-dark" in out:
+            return "dark"
+    except Exception:
+        pass
+    settings = Gtk.Settings.get_default()
+    if settings and settings.get_property("gtk-application-prefer-dark-theme"):
+        return "dark"
     return "dark"
 
 def get_palette(mode="auto"):
     return PALETTES[resolve_theme_mode(mode)]
 
-def apply_app_theme(app, mode="auto"):
-    p = get_palette(mode)
-    qpal = QPalette()
-    qpal.setColor(QPalette.Window, QColor(p["bg"]))
-    qpal.setColor(QPalette.WindowText, QColor(p["text"]))
-    qpal.setColor(QPalette.Base, QColor(p["input"]))
-    qpal.setColor(QPalette.AlternateBase, QColor(p["surface"]))
-    qpal.setColor(QPalette.Text, QColor(p["text"]))
-    qpal.setColor(QPalette.Button, QColor(p["input"]))
-    qpal.setColor(QPalette.ButtonText, QColor(p["text"]))
-    qpal.setColor(QPalette.Highlight, QColor(p["accent"]))
-    qpal.setColor(QPalette.HighlightedText, QColor("#ffffff"))
-    app.setPalette(qpal)
+def apply_gtk_theme(mode="auto"):
+    global _css_provider
+    resolved = resolve_theme_mode(mode)
+    p = PALETTES[resolved]
 
-    app.setStyleSheet(f"""
-    QMainWindow, QWidget {{ background-color: {p['bg']}; color: {p['text']}; font-family: "Inter", "Cantarell", "Noto Sans", sans-serif; font-size: 13px; }}
-    QFrame#Card {{ background-color: {p['surface']}; border: 1px solid {p['border']}; border-radius: 12px; }}
-    QFrame#DropZone {{ background-color: {p['drop_bg']}; border: 1.5px dashed {p['drop_border']}; border-radius: 10px; }}
-    QFrame#NavPill {{ background-color: {p['surface']}; border: 1px solid {p['border']}; border-radius: 8px; }}
-    QLabel {{ background: transparent; border: none; }}
-    QLabel#Title {{ color: {p['text']}; font-size: 17px; font-weight: 700; }}
-    QLabel#SubTitle {{ color: {p['muted']}; font-size: 12px; }}
-    QLabel#SectionTitle {{ color: {p['text']}; font-size: 13px; font-weight: 700; }}
-    QLabel#FieldLabel {{ color: {p['muted']}; font-size: 12px; font-weight: 600; }}
-    QLabel#Muted {{ color: {p['muted']}; font-size: 12px; }}
-    QPushButton#NavBtn {{ background-color: transparent; color: {p['muted']}; border: none; border-radius: 6px; padding: 6px 16px; font-weight: 600; }}
-    QPushButton#NavBtn:hover {{ color: {p['text']}; }}
-    QPushButton#NavBtn:checked {{ background-color: {p['accent']}; color: #ffffff; }}
-    QLineEdit, QListWidget, QComboBox {{ background-color: {p['input']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 7px; padding: 7px 10px; }}
-    QLineEdit:focus, QListWidget:focus, QComboBox:focus {{ border: 1px solid {p['accent']}; }}
-    QListWidget::item {{ padding: 6px 8px; border-radius: 5px; }}
-    QListWidget::item:selected {{ background-color: {p['accent']}; color: #ffffff; }}
-    QComboBox::drop-down {{ border: none; width: 24px; }}
-    QComboBox QAbstractItemView {{ background-color: {p['surface']}; color: {p['text']}; border: 1px solid {p['border']}; selection-background-color: {p['accent']}; }}
-    QCheckBox {{ color: {p['text']}; font-size: 12px; background: transparent; spacing: 8px; }}
-    QCheckBox::indicator {{ width: 16px; height: 16px; border-radius: 4px; border: 1px solid {p['border']}; background-color: {p['input']}; }}
-    QCheckBox::indicator:checked {{ background-color: {p['accent']}; border-color: {p['accent']}; }}
-    QPushButton {{ background-color: {p['input']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 7px; padding: 7px 14px; font-weight: 600; }}
-    QPushButton:hover {{ background-color: {p['hover']}; border-color: {p['accent']}; }}
-    QPushButton#Primary {{ background-color: {p['accent']}; color: {p['accent_fg']}; border: none; padding: 8px 20px; font-weight: 700; }}
-    QPushButton#Primary:hover {{ background-color: {p['accent_hover']}; }}
-    QPushButton#Primary:disabled {{ background-color: {p['border']}; color: {p['muted']}; }}
-    QPushButton#Danger {{ background-color: transparent; color: {p['danger']}; border: 1px solid {p['border']}; padding: 7px 12px; }}
-    QPushButton#Danger:hover {{ background-color: {p['danger_bg']}; border-color: {p['danger']}; }}
-    QTextEdit {{ background-color: {p['input']}; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 8px; padding: 8px; font-family: "JetBrains Mono", "Fira Code", monospace; font-size: 12px; }}
-    QProgressBar {{ background-color: {p['input']}; border: none; border-radius: 3px; height: 5px; }}
-    QProgressBar::chunk {{ background-color: {p['accent']}; border-radius: 3px; }}
-    QScrollBar:vertical {{ background: transparent; width: 8px; margin: 2px; }}
-    QScrollBar::handle:vertical {{ background: {p['border']}; border-radius: 4px; min-height: 24px; }}
-    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height: 0px; }}
-    """)
+    settings = Gtk.Settings.get_default()
+    if settings:
+        settings.set_property("gtk-application-prefer-dark-theme", resolved == "dark")
 
-def append_colored_log(text_edit, text, mode="auto"):
+    css = f"""
+    window, .background {{ background-color: {p['bg']}; color: {p['text']}; font-family: sans-serif; font-size: 13px; }}
+    .card {{ background-color: {p['surface']}; border: 1px solid {p['border']}; border-radius: 12px; padding: 14px; }}
+    .dropzone {{ background-color: {p['drop_bg']}; border: 1.5px dashed {p['drop_border']}; border-radius: 10px; padding: 8px; }}
+    .nav-pill {{ background-color: {p['surface']}; border: 1px solid {p['border']}; border-radius: 8px; padding: 3px; }}
+    .nav-btn {{ background: transparent; color: {p['muted']}; border: none; border-radius: 6px; padding: 5px 16px; font-weight: 600; box-shadow: none; }}
+    .nav-btn:checked {{ background-color: {p['accent']}; color: #ffffff; }}
+    .title {{ color: {p['text']}; font-size: 17px; font-weight: 700; }}
+    .subtitle {{ color: {p['muted']}; font-size: 12px; }}
+    .section-title {{ color: {p['text']}; font-size: 13px; font-weight: 700; }}
+    .field-label {{ color: {p['muted']}; font-size: 11px; font-weight: 700; }}
+    .muted {{ color: {p['muted']}; font-size: 12px; }}
+    entry, dropdown > button {{ background-color: {p['input']}; background-image: none; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 7px; padding: 6px 10px; box-shadow: none; }}
+    entry:focus {{ border-color: {p['accent']}; }}
+    entry placeholder, passwordentry placeholder {{ color: {p['muted']}; opacity: 0.7; }}
+    button {{ background-color: {p['input']}; background-image: none; color: {p['text']}; border: 1px solid {p['border']}; border-radius: 7px; padding: 6px 14px; font-weight: 600; box-shadow: none; }}
+    button:hover {{ background-color: {p['hover']}; border-color: {p['accent']}; }}
+    button.primary {{ background-color: {p['accent']}; color: {p['accent_fg']}; border: none; padding: 7px 18px; font-weight: 700; }}
+    button.primary:hover {{ background-color: {p['accent_hover']}; }}
+    button.primary:disabled {{ background-color: {p['border']}; color: {p['muted']}; }}
+    button.danger {{ background-color: transparent; color: {p['danger']}; border: 1px solid {p['border']}; }}
+    button.danger:hover {{ background-color: {p['danger_bg']}; border-color: {p['danger']}; }}
+    textview, textview text {{ background-color: {p['input']}; color: {p['text']}; font-family: monospace; font-size: 12px; }}
+    scrolledwindow, scrolledwindow viewport {{ border: 1px solid {p['border']}; border-radius: 8px; background-color: {p['input']}; }}
+    listview, list, listbox {{ background-color: {p['input']}; color: {p['text']}; }}
+    list > row, listbox > row {{ background-color: {p['input']}; color: {p['text']}; padding: 6px 10px; border-bottom: 1px solid {p['border']}; }}
+    list > row:hover, listbox > row:hover {{ background-color: {p['hover']}; }}
+    list > row:selected, listbox > row:selected {{ background-color: {p['accent']}; color: #ffffff; }}
+    progressbar > trough {{ background-color: {p['input']}; border: none; border-radius: 3px; min-height: 6px; }}
+    progressbar > trough > progress {{ background-color: {p['accent']}; border-radius: 3px; min-height: 6px; }}
+    """.encode("utf-8")
+
+    display = Gdk.Display.get_default()
+    if _css_provider is None:
+        _css_provider = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_display(display, _css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    _css_provider.load_from_data(css)
+
+def append_colored_log(text_view, text, mode="auto"):
     p = get_palette(mode)
-    cursor = text_edit.textCursor()
-    cursor.movePosition(QTextCursor.End)
+    buf = text_view.get_buffer()
+    tag_table = buf.get_tag_table()
+    for name, color in (("dl", p["log_dl"]), ("ok", p["log_ok"]), ("warn", p["log_warn"]), ("err", p["log_err"]), ("norm", p["text"])):
+        tag = tag_table.lookup(name)
+        if not tag:
+            tag = buf.create_tag(name)
+        tag.set_property("foreground", color)
+
     for line in text.splitlines(keepends=True):
-        fmt = QTextCharFormat()
         if "[DOWNLOADING]" in line:
-            fmt.setForeground(QColor(p["log_dl"]))
+            tag_name = "dl"
         elif any(t in line for t in ("[SKIP EXISTING]", "[HISTORY MATCH]", "[MIGRATED]")) or line.startswith(("Done!", "Report saved")):
-            fmt.setForeground(QColor(p["log_ok"]))
+            tag_name = "ok"
         elif any(t in line for t in ("[COMPATIBILITY WARNING]", "[SKIP]", "[WARNING]")):
-            fmt.setForeground(QColor(p["log_warn"]))
+            tag_name = "warn"
         elif any(t in line for t in ("[ERROR]", "[FAILED]")) or line.startswith(" - "):
-            fmt.setForeground(QColor(p["log_err"]))
+            tag_name = "err"
         else:
-            fmt.setForeground(QColor(p["text"]))
-        cursor.insertText(line, fmt)
-    text_edit.setTextCursor(cursor)
-    text_edit.ensureCursorVisible()
+            tag_name = "norm"
+        buf.insert_with_tags_by_name(buf.get_end_iter(), line, tag_name)
+
+    end_mark = buf.create_mark(None, buf.get_end_iter(), False)
+    text_view.scroll_mark_onscreen(end_mark)
+    buf.delete_mark(end_mark)

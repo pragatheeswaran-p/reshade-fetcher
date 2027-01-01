@@ -1,48 +1,43 @@
 import os
-from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QFont, QPainter, QPixmap
-from PySide6.QtSvg import QSvgRenderer
-from PySide6.QtWidgets import QSplashScreen
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import GLib, Gtk
 from .installer import get_bundled_icon_path
-from .theme import get_palette
 
-def create_splash_screen(mode="auto"):
-    p = get_palette(mode)
-    width, height = 380, 250
+def show_splash_and_launch(app, create_main_fn, delay_ms=550):
+    splash = Gtk.Window(application=app, decorated=False, resizable=False)
+    splash.set_default_size(360, 230)
 
-    pixmap = QPixmap(width, height)
-    pixmap.fill(Qt.transparent)
+    card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, valign=Gtk.Align.CENTER)
+    card.add_css_class("card")
+    card.set_margin_top(12)
+    card.set_margin_bottom(12)
+    card.set_margin_start(12)
+    card.set_margin_end(12)
 
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.Antialiasing)
-
-    # Rounded Background Card
-    painter.setBrush(QColor(p["surface"]))
-    painter.setPen(QColor(p["border"]))
-    painter.drawRoundedRect(1, 1, width - 2, height - 2, 16, 16)
-
-    # Center SVG Icon
     icon_path = get_bundled_icon_path()
     if os.path.isfile(icon_path):
-        renderer = QSvgRenderer(icon_path)
-        icon_size = 96
-        icon_x = (width - icon_size) // 2
-        renderer.render(painter, QRectF(icon_x, 34, icon_size, icon_size))
+        img = Gtk.Image.new_from_file(icon_path)
+        img.set_pixel_size(92)
+        img.set_margin_top(10)
+        card.append(img)
 
-    # App Title
-    painter.setPen(QColor(p["text"]))
-    painter.setFont(QFont("Sans", 14, QFont.Bold))
-    painter.drawText(0, 145, width, 28, Qt.AlignCenter, "Reshade Fetcher")
+    title = Gtk.Label(label="Reshade Fetcher")
+    title.add_css_class("title")
+    card.append(title)
 
-    # Subtitle / Loading Text
-    painter.setPen(QColor(p["muted"]))
-    painter.setFont(QFont("Sans", 10))
-    painter.drawText(0, 175, width, 22, Qt.AlignCenter, "Initializing shader resolver...")
-    painter.end()
+    sub = Gtk.Label(label="Initializing shader resolver...")
+    sub.add_css_class("muted")
+    sub.set_margin_bottom(10)
+    card.append(sub)
 
-    splash = QSplashScreen(pixmap, Qt.WindowStaysOnTopHint | Qt.FramelessWindowHint)
-    splash.setAttribute(Qt.WA_TranslucentBackground)
-    return splash
+    splash.set_child(card)
+    splash.present()
 
-def finish_splash(splash, main_window, delay_ms=650):
-    QTimer.singleShot(delay_ms, lambda: (splash.finish(main_window), main_window.show()))
+    def finish():
+        win = create_main_fn(app)
+        win.present()
+        splash.destroy()
+        return False
+
+    GLib.timeout_add(delay_ms, finish)

@@ -57,51 +57,57 @@ clean_hard() {
     echo "==> Hard clean complete."
 }
 
+build_zipapp() {
+    clean_build_artifacts
+    echo "==> [1/2] Validating Python syntax & GTK4 bindings..."
+    python3 -v -m py_compile "$ENTRY_POINT" reshade_fetcher/*.py 2>&1 | grep -E "compiling|wrote" || true
+    python3 -c "import gi; gi.require_version('Gtk', '4.0'); from gi.repository import Gtk"
+
+    echo "==> [2/2] Packing ~35 KB Python zipapp..."
+    mkdir -p build/zipapp_stage dist
+    cp -v "$ENTRY_POINT" build/zipapp_stage/__main__.py
+    cp -rv reshade_fetcher build/zipapp_stage/
+    find build/zipapp_stage -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+
+    python3 -m zipapp build/zipapp_stage \
+        -o "dist/${APP_NAME}" \
+        -p "/usr/bin/env python3" \
+        -c
+
+    rm -rf build
+    chmod +x "dist/${APP_NAME}"
+    (cd dist && sha256sum "$APP_NAME" > "${APP_NAME}.sha256")
+    echo "==> Zipapp build complete: dist/${APP_NAME} ($(du -h "dist/${APP_NAME}" | cut -f1))"
+}
+
 build_app() {
     START_TIME=$(date +%s)
     clean_build_artifacts
 
-    echo "==> [1/6] Validating Python syntax..."
+    echo "==> [1/6] Validating Python syntax & GTK4 bindings..."
     python3 -v -m py_compile "$ENTRY_POINT" reshade_fetcher/*.py 2>&1 | grep -E "compiling|wrote" || true
+    python3 -c "import gi; gi.require_version('Gtk', '4.0'); from gi.repository import Gtk"
 
     echo "==> [2/6] Setting up isolated build environment ($VENV_DIR)..."
-    python3 -m venv "$VENV_DIR"
+    python3 -m venv --system-site-packages "$VENV_DIR"
     "$VENV_DIR/bin/pip" install --upgrade pip
-    "$VENV_DIR/bin/pip" install pyside6 pyinstaller
+    "$VENV_DIR/bin/pip" install pyinstaller
 
-    echo "==> [3/6] Generating trimmed onedir PyInstaller spec..."
+    echo "==> [3/6] Generating allowlist-filtered GTK4 spec..."
     cat > "${APP_NAME}.spec" << 'EOF'
 # -*- mode: python ; coding: utf-8 -*-
 
 EXCLUDED_MODULES = [
-    'tkinter', 'unittest', 'pydoc', 'doctest', 'xmlrpc', 'ftplib', 'imaplib',
+    'PySide6', 'PyQt6', 'PyQt5', 'wx', 'tkinter',
+    'unittest', 'pydoc', 'doctest', 'xmlrpc', 'ftplib', 'imaplib',
     'poplib', 'smtplib', 'telnetlib', 'cgi', 'cgitb', 'turtle', 'sqlite3',
-    'email', 'http.server', 'multiprocessing', 'curses', 'pdb', 'profile', 'pstats',
-    'unicodedata', '_codecs_cn', '_codecs_hk', '_codecs_iso2022', '_codecs_jp', '_codecs_kr', '_codecs_tw',
-    'PySide6.QtNetwork', 'PySide6.QtQml', 'PySide6.QtQuick', 'PySide6.QtQuickWidgets',
-    'PySide6.QtOpenGL', 'PySide6.QtOpenGLWidgets', 'PySide6.QtPdf', 'PySide6.QtPdfWidgets',
-    'PySide6.QtPrintSupport', 'PySide6.QtSql', 'PySide6.QtTest', 'PySide6.QtXml',
-    'PySide6.QtMultimedia', 'PySide6.QtMultimediaWidgets', 'PySide6.QtWebEngineCore',
-    'PySide6.QtWebEngineWidgets', 'PySide6.Qt3DCore', 'PySide6.QtCharts', 'PySide6.QtDataVisualization',
-    'PySide6.QtDBus', 'PySide6.QtSensors', 'PySide6.QtSerialPort', 'PySide6.QtPositioning',
+    'http.server', 'multiprocessing', 'curses', 'pdb', 'profile', 'pstats',
 ]
 
-UNWANTED_BIN_PREFIXES = (
-    'libQt6Qml', 'libQt6Quick', 'libQt6Network', 'libQt6OpenGL', 'libQt6Pdf',
-    'libQt6Sql', 'libQt6Test', 'libQt6VirtualKeyboard', 'libQt6ShaderTools',
-    'libQt6Multimedia', 'libQt6PrintSupport', 'libQt6Xml', 'libQt6DBus',
-    'libQt6WaylandEgl', 'libQt6WlShell', 'libsqlite3', 'libcrypto',
-    'libqwebp', 'libqtiff', 'libqjp2', 'libqgif', 'libqicns', 'libqico', 'libqtga', 'libqwbmp',
-)
-
-UNWANTED_DATA_DIRS = (
-    'PySide6/translations', 'PySide6/Qt/translations',
-    'PySide6/Qt/plugins/sqldrivers', 'PySide6/Qt/plugins/multimedia',
-    'PySide6/Qt/plugins/printsupport', 'PySide6/Qt/plugins/tls',
-    'PySide6/Qt/plugins/networkinformation', 'PySide6/Qt/plugins/qmltooling',
-    'PySide6/Qt/plugins/sceneparsers', 'PySide6/Qt/plugins/geometryloaders',
-    'PySide6/Qt/plugins/egldeviceintegrations', 'PySide6/Qt/plugins/wayland-decoration-client',
-    'PySide6/Qt/plugins/wayland-graphics-integration', 'PySide6/Qt/plugins/platforminputcontexts',
+ALLOWED_TYPELIBS = (
+    'Gtk-4.0.typelib', 'Gdk-4.0.typelib', 'Gio-2.0.typelib', 'GLib-2.0.typelib',
+    'GObject-2.0.typelib', 'Pango-1.0.typelib', 'GdkPixbuf-2.0.typelib',
+    'Graphene-1.0.typelib', 'Gsk-4.0.typelib', 'HarfBuzz-0.0.typelib', 'cairo-1.0.typelib',
 )
 
 a = Analysis(
@@ -109,7 +115,7 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[('reshade_fetcher/icon.svg', 'reshade_fetcher')],
-    hiddenimports=[],
+    hiddenimports=['gi', 'gi.repository.Gtk', 'gi.repository.Gdk', 'gi.repository.Gio', 'gi.repository.GLib'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -119,11 +125,14 @@ a = Analysis(
 
 a.binaries = [
     b for b in a.binaries
-    if not any(b[0].split('/')[-1].startswith(p) for p in UNWANTED_BIN_PREFIXES)
+    if 'lib-dynload' in b[1].replace('\\', '/')
+    or b[0].split('/')[-1].startswith(('libpython3', '_gi', 'libgirepository'))
 ]
+
 a.datas = [
     d for d in a.datas
-    if not any(d[0].replace('\\', '/').startswith(p) for p in UNWANTED_DATA_DIRS)
+    if not d[0].replace('\\', '/').startswith(('share/', 'lib/girepository-1.0/'))
+    or d[0].endswith(ALLOWED_TYPELIBS)
 ]
 
 pyz = PYZ(a.pure)
@@ -151,19 +160,19 @@ coll = COLLECT(
 )
 EOF
 
-    echo "==> [4/6] Building onedir bundle with PyInstaller..."
+    echo "==> [4/6] Building filtered onedir bundle..."
     "$VENV_DIR/bin/pyinstaller" --clean --log-level=INFO "${APP_NAME}.spec"
 
-    echo "==> [5/6] Stripping debug symbols from shared libraries..."
+    echo "==> [5/6] Stripping debug symbols..."
     SO_COUNT=$(find "dist/${APP_NAME}-dir" -type f -name "*.so*" | wc -l)
-    echo "    -> Stripping $SO_COUNT shared libraries..."
+    echo "    -> Stripping $SO_COUNT kept libraries..."
     find "dist/${APP_NAME}-dir" -type f -name "*.so*" -exec strip --strip-unneeded {} + 2>/dev/null || true
     UNCOMPRESSED_SIZE=$(du -sh "dist/${APP_NAME}-dir" | cut -f1)
     echo "    -> Uncompressed runtime size: $UNCOMPRESSED_SIZE"
 
     echo "==> [6/6] Compressing runtime with XZ (-9e -T0)..."
     PAYLOAD_TAR="dist/payload.tar.xz"
-    tar -C "dist/${APP_NAME}-dir" -cf - . | xz -9e -v -T0 > "$PAYLOAD_TAR"
+    tar -C "dist/${APP_NAME}-dir" -cvf - . | xz -9e -v -T0 > "$PAYLOAD_TAR"
     HASH=$(sha256sum "$PAYLOAD_TAR" | cut -c1-16)
     echo "    -> Payload SHA256 prefix: $HASH"
 
@@ -205,6 +214,10 @@ case "${1:-}" in
     --clean-hard)
         clean_hard "${2:-}"
         ;;
+    --zipapp)
+        build_zipapp
+        [[ "${2:-}" == "--install" ]] && "./dist/${APP_NAME}" --install
+        ;;
     --install)
         build_app
         echo "==> Installing to ~/.local/bin and Application Menu..."
@@ -212,10 +225,11 @@ case "${1:-}" in
         ;;
     --help|-h)
         echo "Usage: ./build.sh [OPTION]"
-        echo "  (no args)           Clean previous artifacts and build compressed dist/${APP_NAME}"
-        echo "  --install           Build and install to ~/.local/bin & Application Menu"
-        echo "  --clean             Remove dist/, build/, .venv/, *.spec, and __pycache__"
-        echo "  --clean-hard [--yes] Remove everything not listed in .build-manifest"
+        echo "  (no args)             Build ~5 MB standalone executable (dist/${APP_NAME})"
+        echo "  --install             Build standalone executable and install to ~/.local/bin"
+        echo "  --zipapp [--install]  Build ~35 KB Python zipapp (dist/${APP_NAME})"
+        echo "  --clean               Remove dist/, build/, .venv/, *.spec, and __pycache__"
+        echo "  --clean-hard [--yes]  Remove everything not listed in .build-manifest"
         ;;
     "")
         build_app

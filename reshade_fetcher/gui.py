@@ -1,115 +1,105 @@
 import os
-import sys
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QIcon, QPixmap
-from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QFrame, QHBoxLayout, QLabel,
-    QMainWindow, QPushButton, QStackedWidget, QVBoxLayout, QWidget
-)
+import shutil
+import gi
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, Gtk
 from .config import load_settings
 from .fetcher_tab import FetcherTab
-from .installer import get_bundled_icon_path
+from .installer import (
+    RUNTIME_CACHE_DIR, cleanup_session_wayland_icon,
+    get_bundled_icon_path, register_session_wayland_icon
+)
 from .settings_tab import SettingsTab
-from .splash import create_splash_screen, finish_splash
-from .theme import apply_app_theme
+from .splash import show_splash_and_launch
+from .theme import apply_gtk_theme
 
-class ReShadeWindow(QMainWindow):
+def _register_runtime_icon():
+    icon_path = get_bundled_icon_path()
+    if not os.path.isfile(icon_path):
+        return
+    theme_root = os.path.join(RUNTIME_CACHE_DIR, "icon-theme")
+    apps_dir = os.path.join(theme_root, "hicolor", "scalable", "apps")
+    os.makedirs(apps_dir, exist_ok=True)
+    target_svg = os.path.join(apps_dir, "reshade-fetcher.svg")
+    if not os.path.isfile(target_svg):
+        shutil.copy2(icon_path, target_svg)
+
+    display = Gdk.Display.get_default()
+    if display:
+        icon_theme = Gtk.IconTheme.get_for_display(display)
+        icon_theme.add_search_path(theme_root)
+    Gtk.Window.set_default_icon_name("reshade-fetcher")
+
+class ReshadeWindow(Gtk.ApplicationWindow):
     def __init__(self, app):
-        super().__init__()
-        self.app = app
-        self.setWindowTitle("Reshade Fetcher")
-        self.resize(840, 640)
-        self.setMinimumSize(720, 540)
+        super().__init__(application=app, title="Reshade Fetcher")
+        self.set_default_size(840, 640)
+        self.set_size_request(720, 540)
+        self.set_icon_name("reshade-fetcher")
 
         icon_path = get_bundled_icon_path()
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        root.set_margin_top(16)
+        root.set_margin_bottom(14)
+        root.set_margin_start(20)
+        root.set_margin_end(20)
+
+        # Header Bar with Icon, Title & Pill Navigation
+        header = Gtk.Box(spacing=12)
         if os.path.isfile(icon_path):
-            self.setWindowIcon(QIcon(icon_path))
+            img = Gtk.Image.new_from_file(icon_path)
+            img.set_pixel_size(38)
+            header.append(img)
 
-        central = QWidget()
-        self.setCentralWidget(central)
-        root = QVBoxLayout(central)
-        root.setContentsMargins(20, 16, 20, 14)
-        root.setSpacing(14)
+        tbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1, hexpand=True)
+        t1 = Gtk.Label(label="Reshade Fetcher", xalign=0)
+        t1.add_css_class("title")
+        t2 = Gtk.Label(label="Smart preset dependency resolver for Linux", xalign=0)
+        t2.add_css_class("subtitle")
+        tbox.append(t1)
+        tbox.append(t2)
+        header.append(tbox)
 
-        # Top Header Bar: Icon + Title on left, Pill Navigation on right
-        header = QHBoxLayout()
-        header.setSpacing(12)
+        pill = Gtk.Box(spacing=4)
+        pill.add_css_class("nav-pill")
+        self.btn_fetch = Gtk.ToggleButton(label="Fetcher", active=True)
+        self.btn_fetch.add_css_class("nav-btn")
+        self.btn_settings = Gtk.ToggleButton(label="Settings")
+        self.btn_settings.add_css_class("nav-btn")
+        self.btn_settings.set_group(self.btn_fetch)
+        pill.append(self.btn_fetch)
+        pill.append(self.btn_settings)
+        header.append(pill)
+        root.append(header)
 
-        if os.path.isfile(icon_path):
-            logo_lbl = QLabel()
-            logo_lbl.setPixmap(QPixmap(icon_path).scaled(38, 38, Qt.KeepAspectRatio, Qt.SmoothTransformation))
-            header.addWidget(logo_lbl)
+        # Stack & Footer Status
+        self.status_lbl = Gtk.Label(label="Ready — select or drop a ReShade .ini preset to begin.", xalign=0)
+        self.status_lbl.add_css_class("subtitle")
 
-        title_col = QVBoxLayout()
-        title_col.setSpacing(1)
-        title_col.addWidget(QLabel("Reshade Fetcher", objectName="Title"))
-        title_col.addWidget(QLabel("Smart preset dependency resolver for Linux", objectName="SubTitle"))
-        header.addLayout(title_col)
-        header.addStretch()
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE, transition_duration=140, vexpand=True)
+        self.fetcher_tab = FetcherTab(self.status_lbl.set_text)
+        self.settings_tab = SettingsTab(self.status_lbl.set_text, self.fetcher_tab.refresh_cache_label, apply_gtk_theme)
+        self.stack.add_named(self.fetcher_tab, "fetcher")
+        self.stack.add_named(self.settings_tab, "settings")
+        root.append(self.stack)
+        root.append(self.status_lbl)
 
-        nav_pill = QFrame(objectName="NavPill")
-        nav_layout = QHBoxLayout(nav_pill)
-        nav_layout.setContentsMargins(4, 4, 4, 4)
-        nav_layout.setSpacing(4)
+        self.btn_fetch.connect("toggled", lambda w: self.stack.set_visible_child_name("fetcher") if w.get_active() else None)
+        self.btn_settings.connect("toggled", lambda w: (self.stack.set_visible_child_name("settings"), self.settings_tab.sync_install_buttons()) if w.get_active() else None)
 
-        self.btn_nav_fetch = QPushButton("Fetcher", objectName="NavBtn")
-        self.btn_nav_fetch.setCheckable(True)
-        self.btn_nav_fetch.setChecked(True)
-
-        self.btn_nav_settings = QPushButton("Settings", objectName="NavBtn")
-        self.btn_nav_settings.setCheckable(True)
-
-        nav_group = QButtonGroup(self)
-        nav_group.setExclusive(True)
-        nav_group.addButton(self.btn_nav_fetch, 0)
-        nav_group.addButton(self.btn_nav_settings, 1)
-        nav_group.idClicked.connect(self._switch_page)
-
-        nav_layout.addWidget(self.btn_nav_fetch)
-        nav_layout.addWidget(self.btn_nav_settings)
-        header.addWidget(nav_pill)
-        root.addLayout(header)
-
-        # Main Stacked Views
-        self.stack = QStackedWidget()
-        self.fetcher_tab = FetcherTab()
-        self.settings_tab = SettingsTab()
-        self.stack.addWidget(self.fetcher_tab)
-        self.stack.addWidget(self.settings_tab)
-        root.addWidget(self.stack, stretch=1)
-
-        # Clean Footer Status Line
-        self.status_lbl = QLabel("Ready — select or drop a ReShade .ini preset to begin.", objectName="SubTitle")
-        root.addWidget(self.status_lbl)
-
-        self.fetcher_tab.status_changed.connect(self.status_lbl.setText)
-        self.settings_tab.status_changed.connect(self.status_lbl.setText)
-        self.settings_tab.repos_changed.connect(self.fetcher_tab.refresh_cache_label)
-        self.settings_tab.theme_changed.connect(self.apply_theme)
-
-        if hasattr(self.app.styleHints(), "colorSchemeChanged"):
-            self.app.styleHints().colorSchemeChanged.connect(self._on_system_theme_changed)
-
-    def _switch_page(self, idx):
-        self.stack.setCurrentIndex(idx)
-
-    def apply_theme(self, mode):
-        apply_app_theme(self.app, mode)
-
-    def _on_system_theme_changed(self):
-        if load_settings().get("theme", "auto") == "auto":
-            self.apply_theme("auto")
+        self.set_child(root)
+        self.settings_tab.sync_install_buttons()
 
 def launch_gui():
-    app = QApplication(sys.argv)
-    app.setStyle("Fusion")
-    mode = load_settings().get("theme", "auto")
-    apply_app_theme(app, mode)
+    app = Gtk.Application(application_id="io.github.reshade_fetcher")
 
-    splash = create_splash_screen(mode)
-    splash.show()
-    app.processEvents()
+    def on_activate(gtk_app):
+        register_session_wayland_icon()
+        _register_runtime_icon()
+        apply_gtk_theme(load_settings().get("theme", "auto"))
+        show_splash_and_launch(gtk_app, ReshadeWindow, delay_ms=550)
 
-    win = ReShadeWindow(app)
-    finish_splash(splash, win, delay_ms=650)
-    sys.exit(app.exec())
+    app.connect("activate", on_activate)
+    app.connect("shutdown", lambda *_: cleanup_session_wayland_icon())
+    app.run(None)

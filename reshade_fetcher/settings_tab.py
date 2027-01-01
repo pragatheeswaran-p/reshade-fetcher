@@ -1,168 +1,179 @@
 import os
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QListWidget, QMessageBox, QPushButton, QVBoxLayout, QWidget
-)
+import gi
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk
 from .config import CACHE_FILE, DEFAULT_REPOS, load_settings, save_settings
 from .installer import DESKTOP_FILE, INSTALLED_BIN, install_app, is_app_installed, uninstall_app
 
-class SettingsTab(QWidget):
-    status_changed = Signal(str)
-    repos_changed = Signal()
-    theme_changed = Signal(str)
-
-    def __init__(self):
-        super().__init__()
+class SettingsTab(Gtk.Box):
+    def __init__(self, on_status, on_repos_changed, on_theme_changed):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.on_status = on_status
+        self.on_repos_changed = on_repos_changed
+        self.on_theme_changed = on_theme_changed
         settings = load_settings()
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(14, 14, 14, 14)
-        layout.setSpacing(12)
 
-        top_card = QFrame(objectName="Card")
-        tc_top = QHBoxLayout(top_card)
-        tc_top.setContentsMargins(14, 12, 14, 12)
-        tc_top.setSpacing(10)
+        # Appearance & Desktop Integration Card
+        top_card = Gtk.Box(spacing=10)
+        top_card.add_css_class("card")
+        lbl_app = Gtk.Label(label="Appearance:")
+        lbl_app.add_css_class("section-title")
 
-        tc_top.addWidget(QLabel("Appearance:", objectName="CardTitle"))
-        self.theme_combo = QComboBox()
-        self.theme_combo.addItem("Auto (System)", "auto")
-        self.theme_combo.addItem("Light", "light")
-        self.theme_combo.addItem("Dark", "dark")
-        idx = self.theme_combo.findData(settings.get("theme", "auto"))
-        if idx >= 0:
-            self.theme_combo.setCurrentIndex(idx)
-        self.theme_combo.currentIndexChanged.connect(self._on_theme_change)
-        tc_top.addWidget(self.theme_combo)
+        # 3-Button Segmented Pill for Auto / Light / Dark
+        theme_pill = Gtk.Box(spacing=4)
+        theme_pill.add_css_class("nav-pill")
+        cur_theme = settings.get("theme", "auto")
+        first_btn = None
 
-        tc_top.addStretch()
-        self.btn_install = QPushButton("Install to Menu")
-        self.btn_install.clicked.connect(self._install)
-        self.btn_uninstall = QPushButton("Uninstall", objectName="Danger")
-        self.btn_uninstall.clicked.connect(self._uninstall)
-        tc_top.addWidget(self.btn_install)
-        tc_top.addWidget(self.btn_uninstall)
-        layout.addWidget(top_card)
-        self._refresh_buttons()
+        for tid, label in (("auto", "Auto"), ("light", "Light"), ("dark", "Dark")):
+            btn = Gtk.ToggleButton(label=label, active=(cur_theme == tid))
+            btn.add_css_class("nav-btn")
+            if first_btn is None:
+                first_btn = btn
+            else:
+                btn.set_group(first_btn)
+            btn.connect("toggled", self._on_theme_toggled, tid, label)
+            theme_pill.append(btn)
 
-        tok_card = QFrame(objectName="Card")
-        tc = QVBoxLayout(tok_card)
-        tc.setContentsMargins(14, 12, 14, 12)
-        tc.setSpacing(8)
-        tc.addWidget(QLabel("GitHub Personal Access Token", objectName="CardTitle"))
+        spacer = Gtk.Box(hexpand=True)
+        self.btn_install = Gtk.Button(label="Install to Menu")
+        self.btn_install.connect("clicked", self._install)
+        self.btn_uninstall = Gtk.Button(label="Uninstall")
+        self.btn_uninstall.add_css_class("danger")
+        self.btn_uninstall.connect("clicked", self._uninstall)
 
-        row_tok = QHBoxLayout()
-        self.token_edit = QLineEdit(settings.get("github_token", ""))
-        self.token_edit.setEchoMode(QLineEdit.Password)
-        self.token_edit.setPlaceholderText("github_pat_... (optional, raises limit from 60 to 5,000 req/hr)")
-        chk_show = QCheckBox("Show")
-        chk_show.toggled.connect(lambda on: self.token_edit.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password))
-        btn_save = QPushButton("Save Token", objectName="Primary")
-        btn_save.clicked.connect(self._save_token)
-        row_tok.addWidget(self.token_edit)
-        row_tok.addWidget(chk_show)
-        row_tok.addWidget(btn_save)
-        tc.addLayout(row_tok)
-        layout.addWidget(tok_card)
+        top_card.append(lbl_app)
+        top_card.append(theme_pill)
+        top_card.append(spacer)
+        top_card.append(self.btn_install)
+        top_card.append(self.btn_uninstall)
+        self.append(top_card)
 
-        repo_card = QFrame(objectName="Card")
-        rc = QVBoxLayout(repo_card)
-        rc.setContentsMargins(14, 12, 14, 12)
-        rc.setSpacing(8)
-        rc.addWidget(QLabel("Shader Repositories (Owner/Repo @ Branch)", objectName="CardTitle"))
+        # GitHub Token Card
+        tok_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        tok_card.add_css_class("card")
+        lbl_tok = Gtk.Label(label="GitHub Personal Access Token", xalign=0)
+        lbl_tok.add_css_class("section-title")
+        tok_card.append(lbl_tok)
 
-        self.repo_list = QListWidget()
+        row_tok = Gtk.Box(spacing=8)
+        self.token_entry = Gtk.PasswordEntry(show_peek_icon=True, hexpand=True)
+        self.token_entry.set_text(settings.get("github_token", ""))
+        self.token_entry.set_property("placeholder-text", "github_pat_... (optional, raises limit from 60 to 5,000 req/hr)")
+        btn_save = Gtk.Button(label="Save Token")
+        btn_save.add_css_class("primary")
+        btn_save.connect("clicked", self._save_token)
+        row_tok.append(self.token_entry)
+        row_tok.append(btn_save)
+        tok_card.append(row_tok)
+        self.append(tok_card)
+
+        # Repositories Card
+        repo_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, vexpand=True)
+        repo_card.add_css_class("card")
+        lbl_rep = Gtk.Label(label="Shader Repositories (Owner/Repo @ Branch)", xalign=0)
+        lbl_rep.add_css_class("section-title")
+        repo_card.append(lbl_rep)
+
+        scroll = Gtk.ScrolledWindow(vexpand=True)
+        self.repo_list = Gtk.ListBox()
         for owner, repo, branch in settings.get("repos", []):
-            self.repo_list.addItem(f"{owner}/{repo}@{branch}")
-        rc.addWidget(self.repo_list, stretch=1)
+            self._append_repo_row(f"{owner}/{repo}@{branch}")
+        scroll.set_child(self.repo_list)
+        repo_card.append(scroll)
 
-        add_row = QHBoxLayout()
-        self.repo_input = QLineEdit()
-        self.repo_input.setPlaceholderText("owner/repo@branch (e.g. martymcmodding/iMMERSE@main)")
-        btn_add = QPushButton("Add Repo")
-        btn_add.clicked.connect(self._add_repo)
-        btn_rem = QPushButton("Remove Selected", objectName="Danger")
-        btn_rem.clicked.connect(self._remove_repo)
-        btn_rst = QPushButton("Reset Defaults")
-        btn_rst.clicked.connect(self._reset_repos)
-        add_row.addWidget(self.repo_input, stretch=1)
-        add_row.addWidget(btn_add)
-        add_row.addWidget(btn_rem)
-        add_row.addWidget(btn_rst)
-        rc.addLayout(add_row)
-        layout.addWidget(repo_card, stretch=1)
+        add_row = Gtk.Box(spacing=8)
+        self.repo_input = Gtk.Entry(placeholder_text="owner/repo@branch (e.g. martymcmodding/iMMERSE@main)", hexpand=True)
+        btn_add = Gtk.Button(label="Add Repo")
+        btn_add.connect("clicked", self._add_repo)
+        btn_rem = Gtk.Button(label="Remove Selected")
+        btn_rem.add_css_class("danger")
+        btn_rem.connect("clicked", self._remove_repo)
+        btn_rst = Gtk.Button(label="Reset Defaults")
+        btn_rst.connect("clicked", self._reset_repos)
+        add_row.append(self.repo_input)
+        add_row.append(btn_add)
+        add_row.append(btn_rem)
+        add_row.append(btn_rst)
+        repo_card.append(add_row)
+        self.append(repo_card)
 
-    def _on_theme_change(self):
-        mode = self.theme_combo.currentData()
-        save_settings(theme=mode)
-        self.theme_changed.emit(mode)
-        self.status_changed.emit(f"Appearance set to {self.theme_combo.currentText()}.")
+    def sync_install_buttons(self):
+        installed = is_app_installed()
+        self.btn_install.set_label("Reinstall / Update" if installed else "Install to Menu")
+        self.btn_uninstall.set_visible(installed)
 
-    def _save_token(self):
-        tok = self.token_edit.text().strip()
+    def _append_repo_row(self, text):
+        row = Gtk.ListBoxRow()
+        row.repo_text = text
+        row.set_child(Gtk.Label(label=text, xalign=0))
+        self.repo_list.append(row)
+
+    def _iter_rows(self):
+        rows = []
+        child = self.repo_list.get_first_child()
+        while child:
+            rows.append(child)
+            child = child.get_next_sibling()
+        return rows
+
+    def _on_theme_toggled(self, btn, mode, label):
+        if btn.get_active():
+            save_settings(theme=mode)
+            self.on_theme_changed(mode)
+            self.on_status(f"Appearance set to {label}.")
+
+    def _save_token(self, *_):
+        tok = self.token_entry.get_text().strip()
         save_settings(token=tok)
-        self.status_changed.emit("GitHub token saved." if tok else "Saved token cleared.")
+        self.on_status("GitHub token saved." if tok else "Saved token cleared.")
 
     def _persist_repos(self):
         repos = []
-        for i in range(self.repo_list.count()):
-            repo_part, branch = self.repo_list.item(i).text().split("@", 1)
+        for row in self._iter_rows():
+            repo_part, branch = row.repo_text.split("@", 1)
             owner, repo = repo_part.split("/", 1)
             repos.append([owner, repo, branch])
         save_settings(repos=repos)
         if os.path.exists(CACHE_FILE):
             os.remove(CACHE_FILE)
-        self.repos_changed.emit()
+        self.on_repos_changed()
 
-    def _add_repo(self):
-        raw = self.repo_input.text().strip()
+    def _add_repo(self, *_):
+        raw = self.repo_input.get_text().strip()
         if "@" not in raw or "/" not in raw.split("@", 1)[0]:
-            QMessageBox.warning(self, "Invalid Format", "Use format: owner/repo@branch")
             return
-        for i in range(self.repo_list.count()):
-            if self.repo_list.item(i).text().lower() == raw.lower():
-                return
-        self.repo_list.addItem(raw)
-        self.repo_input.clear()
+        if any(r.repo_text.lower() == raw.lower() for r in self._iter_rows()):
+            return
+        self._append_repo_row(raw)
+        self.repo_input.set_text("")
         self._persist_repos()
-        self.status_changed.emit(f"Added repository: {raw}")
+        self.on_status(f"Added repository: {raw}")
 
-    def _remove_repo(self):
-        row = self.repo_list.currentRow()
-        if row >= 0:
-            removed = self.repo_list.takeItem(row).text()
+    def _remove_repo(self, *_):
+        row = self.repo_list.get_selected_row()
+        if row:
+            txt = row.repo_text
+            self.repo_list.remove(row)
             self._persist_repos()
-            self.status_changed.emit(f"Removed repository: {removed}")
+            self.on_status(f"Removed repository: {txt}")
 
-    def _reset_repos(self):
-        self.repo_list.clear()
+    def _reset_repos(self, *_):
+        for row in self._iter_rows():
+            self.repo_list.remove(row)
         for owner, repo, branch in DEFAULT_REPOS:
-            self.repo_list.addItem(f"{owner}/{repo}@{branch}")
+            self._append_repo_row(f"{owner}/{repo}@{branch}")
         self._persist_repos()
-        self.status_changed.emit("Repository list reset to defaults.")
+        self.on_status("Repository list reset to defaults.")
 
-    def _refresh_buttons(self):
-        installed = is_app_installed()
-        self.btn_install.setText("Reinstall / Update" if installed else "Install to Menu")
-        self.btn_uninstall.setVisible(installed)
+    def _install(self, *_):
+        install_app()
+        self.sync_install_buttons()
+        self.on_status(f"Installed to {INSTALLED_BIN} & menu entry {DESKTOP_FILE}")
 
-    def _install(self):
-        try:
-            install_app()
-            self._refresh_buttons()
-            self.status_changed.emit(f"Installed to {INSTALLED_BIN}")
-            QMessageBox.information(self, "Installed", f"Installed to:\n{INSTALLED_BIN}\n\nMenu entry:\n{DESKTOP_FILE}")
-        except Exception as e:
-            QMessageBox.critical(self, "Install Failed", str(e))
-
-    def _uninstall(self):
-        if QMessageBox.question(self, "Confirm Uninstall", "Remove binary, menu entry, saved token, and cache?") != QMessageBox.Yes:
-            return
-        try:
-            uninstall_app()
-            self._refresh_buttons()
-            self.token_edit.clear()
-            self.repos_changed.emit()
-            self.status_changed.emit("Uninstalled cleanly.")
-        except Exception as e:
-            QMessageBox.critical(self, "Uninstall Failed", str(e))
+    def _uninstall(self, *_):
+        uninstall_app()
+        self.sync_install_buttons()
+        self.token_entry.set_text("")
+        self.on_repos_changed()
+        self.on_status("Uninstalled cleanly.")
