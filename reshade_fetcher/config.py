@@ -44,6 +44,7 @@ DEFAULT_REPOS = [
     ["Matsilagi", "RSRetroArch", "main"],
     ["akgunter", "crt-royale-reshade", "master"],
     ["Mortalitas", "GShade-Shaders", "master"],
+    ["BarbatosAWLS", "Reshade-Shaders", "main"],
 ]
 
 SHADER_ALIASES = {

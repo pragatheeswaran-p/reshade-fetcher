@@ -7,7 +7,8 @@ import urllib.parse
 import urllib.request
 from .config import ASSET_EXTS, CACHE_FILE, CACHE_TTL_SECONDS, load_settings
 
-API_BASE = urllib.parse.urlunsplit(("https", "api." + "github.com", "/repos", "", ""))
+API_HOST = "api." + "github.com"
+API_BASE = urllib.parse.urlunsplit(("https", API_HOST, "/repos", "", ""))
 RAW_BASE = urllib.parse.urlunsplit(("https", "raw." + "githubusercontent.com", "", "", ""))
 
 def make_raw_url(owner, repo, ref, repo_path):
@@ -121,3 +122,59 @@ def fetch_historical_version(owner, repo, repo_path, ini_keys, headers, compat_f
         except Exception:
             continue
     return None, None
+
+def search_github_fallback(filename, headers):
+    """Searches GitHub code API (when token is set) and recent commits for unlisted/renamed shaders."""
+    results = []
+    seen = set()
+    lower_target = filename.lower()
+
+    # 1. Global GitHub Code Search (works when Authorization token is present)
+    if "Authorization" in headers:
+        q = urllib.parse.quote(f"filename:{filename} path:Shaders")
+        search_url = urllib.parse.urlunsplit(("https", API_HOST, "/search/code", f"q={q}&per_page=8", ""))
+        try:
+            _, raw = http_get(search_url, headers=headers, timeout=15)
+            for it in json.loads(raw.decode("utf-8")).get("items", []):
+                repo_info = it.get("repository", {})
+                full_name = repo_info.get("full_name", "")
+                path = it.get("path", "")
+                if "/" in full_name and os.path.basename(path).lower() == lower_target:
+                    owner, repo = full_name.split("/", 1)
+                    branch = repo_info.get("default_branch", "main")
+                    raw_url = make_raw_url(owner, repo, branch, path)
+                    if raw_url not in seen:
+                        seen.add(raw_url)
+                        results.append((raw_url, path, owner, repo, branch))
+        except Exception:
+            pass
+
+    if results:
+        print(f"[GITHUB SEARCH] Found {filename} in {results[0][2]}/{results[0][3]}")
+        return results
+
+    # 2. Case-insensitive commit history check on configured repos (catches deleted/renamed shaders like uFakeHDR.fx)
+    if lower_target.endswith(".fx"):
+        for owner, repo, _ in load_settings().get("repos", []):
+            commits_url = f"{API_BASE}/{owner}/{repo}/commits?per_page=15"
+            try:
+                _, raw = http_get(commits_url, headers=headers, timeout=10)
+                commits = json.loads(raw.decode("utf-8"))
+                for c in commits[:10]:
+                    sha = c.get("sha")
+                    if not sha:
+                        continue
+                    tree_url = f"{API_BASE}/{owner}/{repo}/git/trees/{sha}?recursive=1"
+                    _, traw = http_get(tree_url, headers=headers, timeout=10)
+                    for item in json.loads(traw.decode("utf-8")).get("tree", []):
+                        p = item.get("path", "")
+                        if item.get("type") == "blob" and os.path.basename(p).lower() == lower_target:
+                            raw_url = make_raw_url(owner, repo, sha, p)
+                            if raw_url not in seen:
+                                seen.add(raw_url)
+                                print(f"[HISTORY SEARCH] Found {os.path.basename(p)} in {owner}/{repo}@{sha[:7]}")
+                                return [(raw_url, p, owner, repo, sha)]
+            except Exception:
+                continue
+
+    return results

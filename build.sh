@@ -2,15 +2,22 @@
 set -euo pipefail
 
 APP_NAME="reshade-fetcher"
+BIN_NAME="${APP_NAME}-linux-x86_64"
+ZIP_NAME="${APP_NAME}.pyz"
 ENTRY_POINT="main.py"
 VENV_DIR=".venv"
 MANIFEST_FILE=".build-manifest"
 
-clean_build_artifacts() {
-    echo "==> Cleaning build artifacts & Python caches..."
-    rm -rf "$VENV_DIR" build dist "${APP_NAME}.spec"
+clean_temp_artifacts() {
+    rm -rf "$VENV_DIR" build "${APP_NAME}.spec" "dist/${APP_NAME}-dir" "dist/payload.tar.xz"
     find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
     find . -type f -name "*.py[co]" -delete 2>/dev/null || true
+}
+
+clean_build_artifacts() {
+    echo "==> Cleaning build artifacts & Python caches..."
+    clean_temp_artifacts
+    rm -rf dist
 }
 
 clean_hard() {
@@ -58,31 +65,35 @@ clean_hard() {
 }
 
 build_zipapp() {
-    clean_build_artifacts
+    clean_temp_artifacts
+    rm -f "dist/${ZIP_NAME}" "dist/${ZIP_NAME}.sha256"
+
     echo "==> [1/2] Validating Python syntax & GTK4 bindings..."
     python3 -v -m py_compile "$ENTRY_POINT" reshade_fetcher/*.py 2>&1 | grep -E "compiling|wrote" || true
     python3 -c "import gi; gi.require_version('Gtk', '4.0'); from gi.repository import Gtk"
 
-    echo "==> [2/2] Packing ~35 KB Python zipapp..."
+    echo "==> [2/2] Packing ~35 KB Python zipapp (dist/${ZIP_NAME})..."
     mkdir -p build/zipapp_stage dist
     cp -v "$ENTRY_POINT" build/zipapp_stage/__main__.py
     cp -rv reshade_fetcher build/zipapp_stage/
     find build/zipapp_stage -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
 
     python3 -m zipapp build/zipapp_stage \
-        -o "dist/${APP_NAME}" \
+        -o "dist/${ZIP_NAME}" \
         -p "/usr/bin/env python3" \
         -c
 
     rm -rf build
-    chmod +x "dist/${APP_NAME}"
-    (cd dist && sha256sum "$APP_NAME" > "${APP_NAME}.sha256")
-    echo "==> Zipapp build complete: dist/${APP_NAME} ($(du -h "dist/${APP_NAME}" | cut -f1))"
+    chmod +x "dist/${ZIP_NAME}"
+    (cd dist && sha256sum "$ZIP_NAME" > "${ZIP_NAME}.sha256")
+    echo "==> Zipapp complete: dist/${ZIP_NAME} ($(du -h "dist/${ZIP_NAME}" | cut -f1))"
 }
 
 build_app() {
     START_TIME=$(date +%s)
-    clean_build_artifacts
+    clean_temp_artifacts
+    rm -f "dist/${BIN_NAME}" "dist/${BIN_NAME}.sha256"
+    mkdir -p dist
 
     echo "==> [1/6] Validating Python syntax & GTK4 bindings..."
     python3 -v -m py_compile "$ENTRY_POINT" reshade_fetcher/*.py 2>&1 | grep -E "compiling|wrote" || true
@@ -176,7 +187,7 @@ EOF
     HASH=$(sha256sum "$PAYLOAD_TAR" | cut -c1-16)
     echo "    -> Payload SHA256 prefix: $HASH"
 
-    cat > "dist/${APP_NAME}" << EOF
+    cat > "dist/${BIN_NAME}" << EOF
 #!/usr/bin/env bash
 set -e
 CACHE_DIR="\${XDG_CACHE_HOME:-\$HOME/.cache}/reshade-fetcher-runtime/${HASH}"
@@ -193,17 +204,16 @@ exec "\$BIN" "\$@"
 __ARCHIVE_BELOW__
 EOF
 
-    cat "$PAYLOAD_TAR" >> "dist/${APP_NAME}"
-    rm -rf "dist/${APP_NAME}-dir" "$PAYLOAD_TAR" "$VENV_DIR" build "${APP_NAME}.spec"
-    find . -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+    cat "$PAYLOAD_TAR" >> "dist/${BIN_NAME}"
+    clean_temp_artifacts
 
-    chmod +x "dist/${APP_NAME}"
-    (cd dist && sha256sum "$APP_NAME" > "${APP_NAME}.sha256")
+    chmod +x "dist/${BIN_NAME}"
+    (cd dist && sha256sum "$BIN_NAME" > "${BIN_NAME}.sha256")
 
     ELAPSED=$(( $(date +%s) - START_TIME ))
-    FINAL_SIZE=$(du -h "dist/${APP_NAME}" | cut -f1)
-    echo "==> Build complete in ${ELAPSED}s: dist/${APP_NAME} (${FINAL_SIZE})"
-    echo "    -> Checksum saved to: dist/${APP_NAME}.sha256"
+    FINAL_SIZE=$(du -h "dist/${BIN_NAME}" | cut -f1)
+    echo "==> Build complete in ${ELAPSED}s: dist/${BIN_NAME} (${FINAL_SIZE})"
+    echo "    -> Checksum saved to: dist/${BIN_NAME}.sha256"
 }
 
 case "${1:-}" in
@@ -216,18 +226,25 @@ case "${1:-}" in
         ;;
     --zipapp)
         build_zipapp
-        [[ "${2:-}" == "--install" ]] && "./dist/${APP_NAME}" --install
+        [[ "${2:-}" == "--install" ]] && "./dist/${ZIP_NAME}" --install
+        ;;
+    --release)
+        build_app
+        build_zipapp
+        echo "==> All 4 release assets ready in dist/:"
+        ls -lh dist/
         ;;
     --install)
         build_app
         echo "==> Installing to ~/.local/bin and Application Menu..."
-        "./dist/${APP_NAME}" --install
+        "./dist/${BIN_NAME}" --install
         ;;
     --help|-h)
         echo "Usage: ./build.sh [OPTION]"
-        echo "  (no args)             Build ~5 MB standalone executable (dist/${APP_NAME})"
+        echo "  (no args)             Build ~5 MB standalone executable (dist/${BIN_NAME})"
         echo "  --install             Build standalone executable and install to ~/.local/bin"
-        echo "  --zipapp [--install]  Build ~35 KB Python zipapp (dist/${APP_NAME})"
+        echo "  --zipapp [--install]  Build ~35 KB Python zipapp (dist/${ZIP_NAME})"
+        echo "  --release             Build BOTH ${BIN_NAME} and ${ZIP_NAME} + .sha256 files"
         echo "  --clean               Remove dist/, build/, .venv/, *.spec, and __pycache__"
         echo "  --clean-hard [--yes]  Remove everything not listed in .build-manifest"
         ;;

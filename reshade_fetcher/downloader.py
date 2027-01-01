@@ -3,7 +3,10 @@ import re
 import sys
 import time
 from .config import CODE_EXTS
-from .github_api import build_file_index, fetch_historical_version, get_headers, http_get, make_raw_url
+from .github_api import (
+    build_file_index, fetch_historical_version, get_headers,
+    http_get, make_raw_url, search_github_fallback
+)
 from .parser import (
     check_shader_compatibility, extract_dependencies, find_candidates_in_index,
     get_relative_save_path, parse_preset_ini, strip_hlsl_comments
@@ -89,7 +92,6 @@ def download_preset_assets(ini_path, output_dir, force_refresh=False, token="", 
     history_restored = []
     incompatibility_warnings = []
     headers = get_headers(token)
-
     while queue:
         target, preferred_source = queue.pop(0)
         target_key = target.lower()
@@ -98,6 +100,10 @@ def download_preset_assets(ini_path, output_dir, force_refresh=False, token="", 
         checked_targets.add(target_key)
 
         candidates = _prioritize_candidates(find_candidates_in_index(file_index, target), preferred_source)
+        if not candidates:
+            base_name = os.path.basename(target)
+            candidates = search_github_fallback(base_name, headers)
+
         if not candidates:
             base_name = os.path.basename(target)
             if base_name.lower() not in downloaded_paths:

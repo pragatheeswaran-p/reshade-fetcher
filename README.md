@@ -2,7 +2,7 @@
 
 **Reshade Fetcher** is a lightweight Linux desktop and CLI utility that parses a ReShade preset (`.ini`) file and automatically resolves, verifies, and downloads **only** the exact shaders (`.fx`), headers (`.fxh`), and textures (`.png`, `.dds`, `.jpg`, `.bmp`, `.tga`) required by that preset.
 
-Instead of downloading gigabytes of full shader packs or hunting down broken preset dependencies manually, it indexes 33 mainstream ReShade repositories via the GitHub Trees API and populates a clean `reshade-shaders/` directory right next to your preset.
+Instead of downloading gigabytes of full shader packs or hunting down broken preset dependencies manually, it indexes 34 mainstream ReShade repositories via the GitHub Trees API and populates a clean `reshade-shaders/` directory right next to your preset.
 
 ---
 
@@ -23,16 +23,16 @@ Instead of downloading gigabytes of full shader packs or hunting down broken pre
 
 ## Features
 
-* **Ultra-Compact Linux Builds:** Builds either a **~5 MB** self-contained XZ-compressed executable (with cached runtime extraction for instant startup) or a **~35 KB** native Python zipapp (`--zipapp`) powered by GTK4.
-* **Recursive HLSL Dependency Resolution:** Strips HLSL comments (`//` and `/* */`) and analyzes `#include` directives, `#define` macros, and `source = "..."` texture/LUT references across `.fx` and `.fxh` files.
+* **Ultra-Compact Linux Builds:** Builds either a **~5 MB** self-contained XZ-compressed executable (`dist/reshade-fetcher-linux-x86_64`, with cached runtime extraction for instant startup) or a **~35 KB** native Python zipapp (`dist/reshade-fetcher.pyz`) powered by GTK4.
+* **Recursive HLSL Dependency Resolution:** Strips HLSL comments (`//` and `/* */`) and analyzes `#include` directives, `#define` macros, and `source = "..."` texture/LUT references across `.fx` and `.fxh` files, resolving headers and LUTs from the exact same repository and commit as their parent shader.
 * **Legacy Alias Migration:** Automatically maps renamed legacy shaders (such as `qUINT_mxao.fx` → `iMMERSE_MXAO.fx`) and writes an updated `<Preset>_migrated.ini` alongside the original preset.
-* **Git Commit Time-Machine:** Compares `.ini` slider keys against shader `uniform` variables. If a shader underwent a breaking rewrite, it walks recent Git commits to restore an older, compatible version.
+* **Git Commit Time-Machine & GitHub Fallback:** Compares `.ini` slider keys against shader `uniform` variables to restore compatible historical commits, and falls back to GitHub code/commit search for deleted, renamed, or unlisted shaders.
 * **Local Shader Verification:** Checks if required files already exist in the target folder and pass compatibility checks, skipping redundant downloads unless **Update Existing Shaders** (`--update`) is checked.
 * **Audit Log Reports:** Saves a timestamped `<Preset>_fetcher.log` in the `.ini` directory detailing downloaded, skipped, migrated, and missing/private files (such as paid Patreon shaders or custom LUTs).
 * **Linux Desktop Integration:**
-  * Native Wayland & X11 drag-and-drop `.ini` file loading.
-  * Live **Auto (System) / Light / Dark** theme switching.
-  * Customizable repository manager (`owner/repo@branch`) and local GitHub token storage (`~/.config/reshade-fetcher/config.json` with `0600` permissions).
+  * Native Wayland & X11 drag-and-drop `.ini` file loading and automatic Wayland taskbar icon registration.
+  * Live **Auto / Light / Dark** 3-button segmented theme switcher.
+  * Customizable repository manager (`owner/repo@branch`) and local GitHub token storage (`~/.config/reshade-fetcher/config.json` with `0600` permissions) with live rate-limit status indicator.
   * One-click install and uninstall for `~/.local/bin`, `~/.local/share/icons`, and `~/.local/share/applications`.
 
 ---
@@ -40,19 +40,21 @@ Instead of downloading gigabytes of full shader packs or hunting down broken pre
 ## Installation & Quick Start
 
 ### System Requirements
-* Linux (`x86_64`)
+* Linux (`x86_64` for the standalone binary; `x86_64` or `aarch64` for the `.pyz` zipapp)
 * **GTK4** (`gtk4` on Arch/Fedora, `libgtk-4-1` on Debian/Ubuntu—pre-installed on most modern desktops)
-* Standard `tar` and `xz` utilities (if using the ~5 MB standalone binary), or Python 3.10+ with `python-gobject` (if using the ~35 KB zipapp)
+* Standard `tar` and `xz` utilities (if using `reshade-fetcher-linux-x86_64`), or Python 3.10+ with `python-gobject` (if using `reshade-fetcher.pyz`)
 
-### 1. Run or Install the Binary
+### 1. Run or Install the Release Build
 ```bash
-chmod +x dist/reshade-fetcher
+# Option A: Standalone Linux Executable (~5 MB)
+chmod +x dist/reshade-fetcher-linux-x86_64
+./dist/reshade-fetcher-linux-x86_64            # Launch GUI
+./dist/reshade-fetcher-linux-x86_64 --install  # Install to ~/.local/bin & Application Menu
 
-# Launch the GUI
-./dist/reshade-fetcher
-
-# Optional: Install to ~/.local/bin and add to your Linux Application Menu
-./dist/reshade-fetcher --install
+# Option B: Lightweight Python Zipapp (~35 KB)
+chmod +x dist/reshade-fetcher.pyz
+./dist/reshade-fetcher.pyz                     # Launch GUI
+./dist/reshade-fetcher.pyz --install           # Install to ~/.local/bin & Application Menu
 ```
 
 ### 2. Fetch Shaders for a Preset
@@ -62,7 +64,7 @@ chmod +x dist/reshade-fetcher
 4. Click **Open Report Log** to inspect resolved shaders or see if any private/paid files (e.g., RTGI) need manual placement.
 
 ### 3. Optional: Configure a GitHub Token
-Unauthenticated GitHub API requests are rate-limited to **60 requests/hour**. To raise this to **5,000 requests/hour**:
+Unauthenticated GitHub API requests are rate-limited to **60 requests/hour**. To raise this to **5,000 requests/hour** (and enable global GitHub code fallback search):
 1. Generate a **Fine-Grained Personal Access Token** on GitHub with **Public Repositories (read-only)** and **no account permissions**.
 2. Open the **Settings** tab in the app, paste the token, and click **Save Token**.
 
@@ -89,7 +91,6 @@ reshade-fetcher /path/to/ReShadePreset.ini -t YOUR_TOKEN --save-token
 reshade-fetcher --install
 reshade-fetcher --uninstall
 ```
-
 ## Building from Source
 
 ### Prerequisites
@@ -104,14 +105,17 @@ reshade-fetcher --uninstall
 ```bash
 chmod +x build.sh
 
-# Build ~5 MB standalone executable (dist/reshade-fetcher) + .sha256
+# Build ~5 MB standalone executable (dist/reshade-fetcher-linux-x86_64) + .sha256
 ./build.sh
 
 # Build standalone executable and install to ~/.local/bin & Application Menu
 ./build.sh --install
 
-# Build ~35 KB Python zipapp instead (uses system python3 + python-gobject)
+# Build ~35 KB Python zipapp (dist/reshade-fetcher.pyz) + .sha256
 ./build.sh --zipapp --install
+
+# Build BOTH release artifacts + .sha256 checksums into dist/
+./build.sh --release
 
 # Clean build artifacts (dist/, build/, .venv/, *.spec, __pycache__/)
 ./build.sh --clean
@@ -147,7 +151,7 @@ reshade-fetcher/
     ├── icon.svg                  # Custom vector SVG application icon
     ├── installer.py              # ~/.local/bin, SVG icon & .desktop entry installer/uninstaller
     ├── parser.py                 # Preset .ini parser, HLSL comment stripper & dependency analyzer
-    ├── settings_tab.py           # Settings GTK4 view (theme dropdown, token, custom repos, install/uninstall)
+    ├── settings_tab.py           # Settings GTK4 view (theme toggle, token badge, repos, install/uninstall)
     ├── splash.py                 # Borderless theme-aware startup splash window
     └── theme.py                  # GTK4 CssProvider styling (Auto / Light / Dark)
 ```
@@ -181,6 +185,7 @@ This tool does not host or redistribute shaders; it fetches files directly from 
   * [papadanku/CShade](https://github.com)
   * [smolbbsoop/smolbbsoopshaders](https://github.com)
   * [AlexTuduran/FGFX](https://github.com)
+  * [BarbatosAWLS/Reshade-Shaders](https://github.com)
 * **HDR, Retro & Community Packs:**
   * [EndlesslyFlowering/ReShade_HDR_shaders](https://github.com)
   * [Filoppi/PumboAutoHDR](https://github.com)
