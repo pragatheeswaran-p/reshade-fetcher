@@ -10,6 +10,7 @@ DESKTOP_DIR = os.path.join(os.path.expanduser("~"), ".local", "share", "applicat
 DESKTOP_FILE = os.path.join(DESKTOP_DIR, "reshade-fetcher.desktop")
 ICON_DIR = os.path.join(os.path.expanduser("~"), ".local", "share", "icons", "hicolor", "scalable", "apps")
 INSTALLED_ICON = os.path.join(ICON_DIR, "reshade-fetcher.svg")
+RUNTIME_CACHE_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME", os.path.join(os.path.expanduser("~"), ".cache")), "reshade-fetcher-runtime")
 
 def get_bundled_icon_path():
     base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -28,7 +29,9 @@ def install_app():
     os.makedirs(DESKTOP_DIR, exist_ok=True)
     os.makedirs(ICON_DIR, exist_ok=True)
 
-    current_exe = os.path.abspath(sys.executable if getattr(sys, "frozen", False) else sys.argv[0])
+    current_exe = os.environ.get("SELF_EXECUTABLE") or os.path.abspath(
+        sys.executable if getattr(sys, "frozen", False) else sys.argv[0]
+    )
     if current_exe != INSTALLED_BIN:
         shutil.copy2(current_exe, INSTALLED_BIN)
     os.chmod(INSTALLED_BIN, 0o755)
@@ -63,7 +66,8 @@ def uninstall_app():
     for path in (INSTALLED_BIN, DESKTOP_FILE, INSTALLED_ICON, CACHE_FILE):
         if os.path.isfile(path):
             os.remove(path)
-    if os.path.isdir(CONFIG_DIR):
-        shutil.rmtree(CONFIG_DIR, ignore_errors=True)
+    for folder in (CONFIG_DIR, RUNTIME_CACHE_DIR):
+        if os.path.isdir(folder):
+            shutil.rmtree(folder, ignore_errors=True)
     if shutil.which("update-desktop-database") and os.path.isdir(DESKTOP_DIR):
         subprocess.run(["update-desktop-database", DESKTOP_DIR], env=get_clean_env(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
