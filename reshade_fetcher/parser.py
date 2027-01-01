@@ -101,6 +101,9 @@ def check_shader_compatibility(ini_keys, fx_code):
     return (matched / len(ini_keys)), missing_keys, fx_uniforms
 
 def get_relative_save_path(repo_path, filename):
+    # Always place .fx shaders directly in Shaders/ so ReShade loads them without recursive '**' paths
+    if filename.lower().endswith(".fx"):
+        return os.path.join("Shaders", filename)
     parts = repo_path.split("/")
     for idx, part in enumerate(parts):
         if part.lower() == "shaders":
@@ -138,8 +141,9 @@ def find_candidates_in_index(file_index, target):
         add_entries(file_index[base])
     if base in SHADER_ALIASES and SHADER_ALIASES[base] in file_index:
         add_entries(file_index[SHADER_ALIASES[base]])
-    fuzzy_target = normalize_shader_name(base)
-    for key, val in file_index.items():
-        if "/" not in key and normalize_shader_name(key) == fuzzy_target:
-            add_entries(val)
+    if not base.endswith(".fx"):
+        fuzzy_target = normalize_shader_name(base)
+        for key, val in file_index.items():
+            if "/" not in key and normalize_shader_name(key) == fuzzy_target:
+                add_entries(val)
     return candidates

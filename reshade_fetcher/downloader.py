@@ -3,7 +3,7 @@ import re
 import sys
 import time
 from .config import CODE_EXTS
-from .github_api import build_file_index, fetch_historical_version, get_headers, http_get
+from .github_api import build_file_index, fetch_historical_version, get_headers, http_get, make_raw_url
 from .parser import (
     check_shader_compatibility, extract_dependencies, find_candidates_in_index,
     get_relative_save_path, parse_preset_ini, strip_hlsl_comments
@@ -56,17 +56,30 @@ def migrate_preset_ini(ini_path, output_dir, resolved_map):
     print(f"[MIGRATED] Updated preset saved to: {out_ini}")
     return out_ini
 
+def _prioritize_candidates(candidates, preferred_source):
+    if not preferred_source:
+        return candidates
+    p_owner, p_repo, p_ref = preferred_source
+    same_repo = [c for c in candidates if c[2] == p_owner and c[3] == p_repo]
+    other_repos = [c for c in candidates if not (c[2] == p_owner and c[3] == p_repo)]
+    pinned = [
+        (make_raw_url(p_owner, p_repo, p_ref, c[1]), c[1], p_owner, p_repo, p_ref)
+        for c in same_repo if c[4] != p_ref
+    ]
+    return pinned + same_repo + other_repos
+
 def download_preset_assets(ini_path, output_dir, force_refresh=False, token="", update_shaders=False):
     file_index = build_file_index(force_refresh=force_refresh, token=token)
     if not file_index:
         print("[ERROR] Could not build repository index. Check your internet connection or token.")
         sys.exit(1)
 
-    queue, shader_params = parse_preset_ini(ini_path)
-    if not queue:
+    initial_queue, shader_params = parse_preset_ini(ini_path)
+    if not initial_queue:
         print("[WARNING] No active shaders found in the 'Techniques' line of this preset INI.")
         return
 
+    queue = [(item, None) for item in initial_queue]
     downloaded_paths = set()
     saved_rel_list = []
     skipped_existing_list = []
@@ -78,13 +91,13 @@ def download_preset_assets(ini_path, output_dir, force_refresh=False, token="", 
     headers = get_headers(token)
 
     while queue:
-        target = queue.pop(0)
+        target, preferred_source = queue.pop(0)
         target_key = target.lower()
         if target_key in checked_targets:
             continue
         checked_targets.add(target_key)
 
-        candidates = find_candidates_in_index(file_index, target)
+        candidates = _prioritize_candidates(find_candidates_in_index(file_index, target), preferred_source)
         if not candidates:
             base_name = os.path.basename(target)
             if base_name.lower() not in downloaded_paths:
@@ -96,8 +109,9 @@ def download_preset_assets(ini_path, output_dir, force_refresh=False, token="", 
 
         if not update_shaders:
             local_match_path = None
-            local_repo_path = None
-            for _, cand_repo_path, _, _, _ in candidates:
+            local_repo_entry = None
+            for entry in candidates:
+                _, cand_repo_path, _, _, _ = entry
                 cand_actual = os.path.basename(cand_repo_path)
                 cand_rel = get_relative_save_path(cand_repo_path, cand_actual)
                 cand_full = os.path.join(output_dir, cand_rel)
@@ -106,13 +120,14 @@ def download_preset_assets(ini_path, output_dir, force_refresh=False, token="", 
                         with open(cand_full, "r", encoding="utf-8", errors="ignore") as lf:
                             score, _, _ = check_shader_compatibility(ini_keys, lf.read())
                         if score >= 0.7:
-                            local_match_path, local_repo_path = cand_full, cand_repo_path
+                            local_match_path, local_repo_entry = cand_full, entry
                             break
                     else:
-                        local_match_path, local_repo_path = cand_full, cand_repo_path
+                        local_match_path, local_repo_entry = cand_full, entry
                         break
 
-            if local_match_path and local_repo_path:
+            if local_match_path and local_repo_entry:
+                _, local_repo_path, l_owner, l_repo, l_ref = local_repo_entry
                 actual_filename = os.path.basename(local_repo_path)
                 rel_path = get_relative_save_path(local_repo_path, actual_filename)
                 if requested_base.lower() != actual_filename.lower() and requested_base.lower().endswith(".fx"):
@@ -124,9 +139,9 @@ def download_preset_assets(ini_path, output_dir, force_refresh=False, token="", 
                     print(f"[SKIP EXISTING] {rel_path} (already present & valid)")
                 if actual_filename.lower().endswith(CODE_EXTS):
                     with open(local_match_path, "r", encoding="utf-8", errors="ignore") as lf:
-                        for dep in extract_dependencies(lf.read(), rel_path):
+                        for dep in extract_dependencies(lf.read(), local_repo_path):
                             if dep.lower() not in checked_targets:
-                                queue.append(dep)
+                                queue.append((dep, (l_owner, l_repo, l_ref)))
                 continue
 
         best_bytes, best_entry, best_score, best_missing_keys = None, None, -1.0, []
@@ -154,12 +169,13 @@ def download_preset_assets(ini_path, output_dir, force_refresh=False, token="", 
 
         raw_url, repo_path, owner, repo, branch = best_entry
         actual_filename = os.path.basename(repo_path)
+        resolved_ref = branch
 
         if requested_base.lower().endswith(".fx") and ini_keys and best_score < 0.7:
-            hist_bytes = fetch_historical_version(owner, repo, repo_path, ini_keys, headers, check_shader_compatibility)
+            hist_bytes, hist_sha = fetch_historical_version(owner, repo, repo_path, ini_keys, headers, check_shader_compatibility)
             if hist_bytes:
-                best_bytes, best_score = hist_bytes, 1.0
-                history_restored.append(f"{requested_base} ({owner}/{repo})")
+                best_bytes, best_score, resolved_ref = hist_bytes, 1.0, hist_sha
+                history_restored.append(f"{requested_base} ({owner}/{repo}@{hist_sha[:7]})")
             else:
                 incompatibility_warnings.append((requested_base, actual_filename, best_score, best_missing_keys))
 
@@ -180,9 +196,9 @@ def download_preset_assets(ini_path, output_dir, force_refresh=False, token="", 
             f.write(best_bytes)
 
         if actual_filename.lower().endswith(CODE_EXTS):
-            for dep in extract_dependencies(best_bytes.decode("utf-8", errors="ignore"), rel_path):
+            for dep in extract_dependencies(best_bytes.decode("utf-8", errors="ignore"), repo_path):
                 if dep.lower() not in checked_targets:
-                    queue.append(dep)
+                    queue.append((dep, (owner, repo, resolved_ref)))
 
     final_missing = sorted(m for m in missing if m.lower() not in downloaded_paths)
     migrated_ini_path = migrate_preset_ini(ini_path, output_dir, resolved_renames)

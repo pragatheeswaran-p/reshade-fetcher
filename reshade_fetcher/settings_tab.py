@@ -19,7 +19,6 @@ class SettingsTab(Gtk.Box):
         lbl_app = Gtk.Label(label="Appearance:")
         lbl_app.add_css_class("section-title")
 
-        # 3-Button Segmented Pill for Auto / Light / Dark
         theme_pill = Gtk.Box(spacing=4)
         theme_pill.add_css_class("nav-pill")
         cur_theme = settings.get("theme", "auto")
@@ -52,9 +51,14 @@ class SettingsTab(Gtk.Box):
         # GitHub Token Card
         tok_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         tok_card.add_css_class("card")
-        lbl_tok = Gtk.Label(label="GitHub Personal Access Token", xalign=0)
+
+        tok_hdr = Gtk.Box(spacing=8)
+        lbl_tok = Gtk.Label(label="GitHub Personal Access Token", xalign=0, hexpand=True)
         lbl_tok.add_css_class("section-title")
-        tok_card.append(lbl_tok)
+        self.tok_badge = Gtk.Label(xalign=1)
+        tok_hdr.append(lbl_tok)
+        tok_hdr.append(self.tok_badge)
+        tok_card.append(tok_hdr)
 
         row_tok = Gtk.Box(spacing=8)
         self.token_entry = Gtk.PasswordEntry(show_peek_icon=True, hexpand=True)
@@ -63,10 +67,16 @@ class SettingsTab(Gtk.Box):
         btn_save = Gtk.Button(label="Save Token")
         btn_save.add_css_class("primary")
         btn_save.connect("clicked", self._save_token)
+        self.btn_clear_tok = Gtk.Button(label="Clear")
+        self.btn_clear_tok.add_css_class("danger")
+        self.btn_clear_tok.connect("clicked", self._clear_token)
+
         row_tok.append(self.token_entry)
         row_tok.append(btn_save)
+        row_tok.append(self.btn_clear_tok)
         tok_card.append(row_tok)
         self.append(tok_card)
+        self._refresh_token_badge()
 
         # Repositories Card
         repo_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, vexpand=True)
@@ -98,6 +108,14 @@ class SettingsTab(Gtk.Box):
         repo_card.append(add_row)
         self.append(repo_card)
 
+    def _refresh_token_badge(self):
+        has_tok = bool(load_settings().get("github_token", "").strip())
+        self.btn_clear_tok.set_visible(has_tok)
+        if has_tok:
+            self.tok_badge.set_markup('<span foreground="#34d399" weight="bold">● Saved (5,000 req/hr)</span>')
+        else:
+            self.tok_badge.set_markup('<span alpha="70%">○ Not set (60 req/hr)</span>')
+
     def sync_install_buttons(self):
         installed = is_app_installed()
         self.btn_install.set_label("Reinstall / Update" if installed else "Install to Menu")
@@ -126,7 +144,14 @@ class SettingsTab(Gtk.Box):
     def _save_token(self, *_):
         tok = self.token_entry.get_text().strip()
         save_settings(token=tok)
-        self.on_status("GitHub token saved." if tok else "Saved token cleared.")
+        self._refresh_token_badge()
+        self.on_status("GitHub token saved (5,000 req/hr)." if tok else "Saved token cleared.")
+
+    def _clear_token(self, *_):
+        self.token_entry.set_text("")
+        save_settings(token="")
+        self._refresh_token_badge()
+        self.on_status("Saved GitHub token cleared.")
 
     def _persist_repos(self):
         repos = []
@@ -175,5 +200,6 @@ class SettingsTab(Gtk.Box):
         uninstall_app()
         self.sync_install_buttons()
         self.token_entry.set_text("")
+        self._refresh_token_badge()
         self.on_repos_changed()
         self.on_status("Uninstalled cleanly.")
